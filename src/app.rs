@@ -763,10 +763,10 @@ impl App {
     fn draw_avatar(&mut self, ui: &mut egui::Ui) {
         // Only the chess board reacts to the mouse.
         let sense = if self.chess.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
-        let (mut rect, response) = ui.allocate_exact_size(ui.available_size(), sense);
-        if self.chess.is_some() {
-            rect.max.y -= CHAT_STRIP;
-        }
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), sense);
+        // At the chess table the view is composed above the chat; the room carries on below it.
+        let below = if self.chess.is_some() { CHAT_STRIP } else { 0.0 };
+        let composed = (rect.height() - below).max(1.0);
         let now = Instant::now();
         // Snapshots step in big strides so the pose has settled by the captured frame.
         let dt = if self.snapshot.is_some() { 0.1 } else { now.duration_since(self.last_frame).as_secs_f32().min(0.1) };
@@ -829,8 +829,11 @@ impl App {
         };
         self.camera = self.camera.lerp(target, ease);
         self.eye = self.eye.lerp(eye, ease);
-        let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
-        let view_proj = proj::perspective(fov, aspect, 0.05, 50.0) * look_at_mat4(self.eye, self.camera, Vec3::Y);
+        let aspect = (rect.width() / composed).max(0.1);
+        // Squeeze that picture into the upper part of the window, which shows more floor beneath.
+        let part = composed / rect.height().max(1.0);
+        let lift = Mat4::from_translation(Vec3::new(0.0, 1.0 - part, 0.0)) * Mat4::from_scale(Vec3::new(1.0, part, 1.0));
+        let view_proj = lift * proj::perspective(fov, aspect, 0.05, 50.0) * look_at_mat4(self.eye, self.camera, Vec3::Y);
         let room_view = view_proj * Mat4::from_scale(Vec3::splat(s));
 
         // Which square the pointer means, both to mark it and to act on a click.

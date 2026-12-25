@@ -17,6 +17,8 @@ A small desktop window with a VRM avatar you can talk to, using Sarvam's APIs.
 </tr>
 <tr>
 <td align="center"><img src="screenshots/settings.png" width="240" alt="Settings"><br>Settings</td>
+<td align="center"><img src="screenshots/beach.png" width="240" alt="At the beach"><br>At the beach</td>
+<td align="center"><img src="screenshots/night.png" width="240" alt="Lamp off at night"><br>Lamp off at night</td>
 </tr>
 </table>
 
