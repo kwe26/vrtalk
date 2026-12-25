@@ -73,6 +73,9 @@ pub const LAP: Arm = arm(v(-0.2, -0.82, 0.42), v(0.8, 0.0, -0.6), v(-0.35, -0.6,
 /// Holding an open book.
 pub const BOOK: Arm = arm(v(-0.2, -0.56, 0.62), v(0.8, -0.6, -0.2), v(-0.4, 0.25, 0.85), v(-0.2, 0.9, -0.4), 0.3);
 
+/// Fingers on the keyboard of the laptop.
+pub const TYPING: Arm = arm(v(-0.06, -0.5, 0.64), v(0.7, -0.6, -0.3), v(-0.15, -0.15, 1.0), v(0.0, -1.0, 0.0), 0.28);
+
 /// A small explaining movement of the hand while she talks.
 pub const TALKING: Arm = arm(v(0.14, -0.5, 0.5), v(0.6, -0.5, -0.6), v(0.1, 0.2, 1.0), v(-0.3, 1.0, 0.0), 0.15);
 
@@ -307,7 +310,8 @@ pub fn posture(name: &str, time: f32) -> Body {
             b.kneeling = 1.0;
         }
         "bow" => b.lean = 0.75,
-        "sit" | "read" => {
+        // "desk" and "type" are on the chair at her computer.
+        "sit" | "read" | "desk" | "type" => {
             // Knees together.
             b.thigh = [v(-0.07, -0.08, 1.0); 2];
             b.shin = [v(-0.01, -1.0, 0.04); 2];

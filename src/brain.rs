@@ -38,6 +38,8 @@ pub enum Prompt {
     Initiate(String),
     /// Clear the conversation memory.
     Forget,
+    /// What was said while she had the screen, to be remembered with the rest.
+    Remember(Vec<Value>),
     /// It is her turn at chess.
     Chess(chess::Turn),
 }
@@ -69,6 +71,8 @@ pub struct Tagged {
     pub close_up: Option<bool>,
     /// Get the chess set out, or put it away.
     pub chess: Option<bool>,
+    /// She is asking to use the user's screen.
+    pub screen: bool,
     /// Later changes of emotion: how far through the text (0..1) and which.
     pub cues: Vec<(f32, &'static str)>,
     pub text: String,
@@ -146,6 +150,7 @@ fn apply_tag(out: &mut Tagged, tag: &str) -> bool {
             "reset-view" => out.close_up = Some(false),
             "chess" => out.chess = Some(true),
             "stop-chess" => out.chess = Some(false),
+            "use-screen" => out.screen = true,
             _ => return false,
         }
     }
@@ -187,6 +192,10 @@ fn system_prompt(name: &str, settings: &Settings, briefing: &str) -> String {
          kindly if asked.\n\
          You can play chess with the user on a 3D board: add [chess] when they want to play (they \
          move the white pieces, you the black) and [stop-chess] to put it away. {chess}\n\n\
+         You can also use the user's computer screen: see it, explain what is on it, click and type. When they \
+         ask for something that needs that (open or change something on their computer, read or fix what is on \
+         their screen), ask in one short sentence whether you may use their screen and add [use-screen]. You \
+         cannot see or do anything there until they agree, so never pretend that you have.\n\
          Use your functions: get_weather for weather or location (never guess it; Celsius), save_note \
          to write things down, set_alarm for alarms and reminders, and remember for lasting facts \
          about the user. Only say something is saved after the function says so.\n\n{briefing}",
@@ -382,6 +391,11 @@ pub fn spawn(api: Sarvam, name: String, store: Arc<Mutex<Store>>, repaint: efram
             alive
         };
         while let Ok(Request { prompt, settings }) = inbox.recv() {
+            if let Prompt::Remember(turns) = prompt {
+                history.extend(turns);
+                compact(&api, &store, &mut history);
+                continue;
+            }
             if matches!(prompt, Prompt::Forget) {
                 history.clear();
                 store.lock().unwrap().forget_conversations();
@@ -437,7 +451,7 @@ pub fn spawn(api: Sarvam, name: String, store: Arc<Mutex<Store>>, repaint: efram
                         heard
                     }
                     Prompt::Initiate(why) => format!("(Stage direction, not spoken by the user: {why})"),
-                    Prompt::Forget | Prompt::Chess(_) => return Ok(()),
+                    Prompt::Forget | Prompt::Chess(_) | Prompt::Remember(_) => return Ok(()),
                 };
                 history.push(json!({"role": "user", "content": user}));
                 let (reply, report) = converse(&api, &services, &store, &name, &mut history, &settings, user_asked)?;

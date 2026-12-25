@@ -3111,6 +3111,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

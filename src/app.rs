@@ -14,6 +14,7 @@ use crate::sarvam::{Language, Sarvam};
 use crate::chess;
 use crate::scene::{self, Scene};
 use crate::outfit::Outfit;
+use crate::panel::{Look, Panel};
 use crate::vrm::Model;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, vec2};
 use eframe::glow;
@@ -38,12 +39,12 @@ const CHAT_STRIP: f32 = 150.0;
 /// How long the board stays in view after a move, before the camera turns to her.
 const LOOK_AFTER: f32 = 0.7;
 
-const ACCENT: Color32 = Color32::from_rgb(108, 92, 231);
-const INK: Color32 = Color32::from_rgb(32, 33, 40);
-const MUTED: Color32 = Color32::from_rgb(122, 124, 138);
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(108, 92, 231);
+pub(crate) const INK: Color32 = Color32::from_rgb(32, 33, 40);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(122, 124, 138);
 const SOFT: Color32 = Color32::from_rgb(243, 243, 247);
 const EDGE: Color32 = Color32::from_rgb(228, 228, 235);
-const DANGER: Color32 = Color32::from_rgb(214, 64, 69);
+pub(crate) const DANGER: Color32 = Color32::from_rgb(214, 64, 69);
 
 pub struct Options {
     /// Save one frame to this PNG and quit (used to check rendering).
@@ -52,6 +53,10 @@ pub struct Options {
     pub zoom: Option<f32>,
     pub gesture: Option<String>,
     pub panel: bool,
+    /// Show her asking for the screen.
+    pub ask_screen: bool,
+    /// Show the screen-help panel, without giving her the screen.
+    pub takeover: bool,
     /// Camera at her face.
     pub close: bool,
     /// Lamp off and curtains drawn.
@@ -65,6 +70,30 @@ pub struct Options {
     pub yaw: f32,
     /// Which frame a snapshot captures.
     pub frames: u32,
+}
+
+/// A plain agreement, in any of her languages; a longer sentence is not taken as one.
+fn is_yes(text: &str) -> bool {
+    let plain: String = text.to_lowercase().chars().filter(|c| !".,!?।'".contains(*c)).collect();
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        "yes", "yeah", "yep", "yes please", "sure", "ok", "okay", "go ahead", "yes go ahead", "you can", "yes you can",
+        "sure go ahead", "allow", "do it", "haan", "haan karo", "हाँ", "हां", "जी हां", "ठीक है", "ହଁ", "ଠିକ ଅଛି", "ଠିକ୍ ଅଛି",
+    ]
+    .contains(&plain.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_plain_yes_gives_the_screen() {
+        for yes in ["Yes!", "  go   ahead.", "हाँ।", "ହଁ", "Sure, go ahead"] {
+            assert!(super::is_yes(yes), "{yes}");
+        }
+        for no in ["no", "yes but not now", "what is ok?", "don't", ""] {
+            assert!(!super::is_yes(no), "{no}");
+        }
+    }
 }
 
 struct Avatar {
@@ -131,6 +160,12 @@ pub struct App {
     forced_zoom: Option<f32>,
     eye: Vec3,
     chess: Option<chess::Game>,
+    /// Set while she has the screen; the window is then only her control panel.
+    panel: Option<Panel>,
+    /// She has asked to use the screen and not yet had an answer.
+    screen_asked: bool,
+    /// The user agreed; the panel opens on this frame.
+    screen_granted: bool,
     games: u32,
     /// The square a click would choose.
     hover: Option<usize>,
@@ -189,7 +224,7 @@ fn apply_style(ctx: &egui::Context) {
 }
 
 /// A floating white surface.
-fn card(radius: u8) -> Frame {
+pub(crate) fn card(radius: u8) -> Frame {
     Frame::new()
         .fill(Color32::WHITE)
         .stroke(Stroke::new(1.0, EDGE))
@@ -248,7 +283,7 @@ fn round_button(ui: &mut egui::Ui, icon: Icon, size: f32, fill: Color32, ink: Co
 }
 
 /// Right-click a text field to paste (Ctrl+V works too).
-fn paste_menu(field: &egui::Response) {
+pub(crate) fn paste_menu(field: &egui::Response) {
     field.context_menu(|ui| {
         if ui.button("Paste").clicked() {
             field.request_focus();
@@ -259,7 +294,7 @@ fn paste_menu(field: &egui::Response) {
 }
 
 /// An on/off switch with its label.
-fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) {
+pub(crate) fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) {
     ui.horizontal(|ui| {
         ui.label(label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -278,7 +313,7 @@ fn switch(ui: &mut egui::Ui, on: &mut bool, label: &str) {
 }
 
 /// A selectable rounded chip.
-fn chip(ui: &mut egui::Ui, selected: bool, text: &str) -> bool {
+pub(crate) fn chip(ui: &mut egui::Ui, selected: bool, text: &str) -> bool {
     let (fill, ink) = if selected { (ACCENT, Color32::WHITE) } else { (SOFT, INK) };
     let button = egui::Button::new(RichText::new(text).color(ink)).fill(fill).corner_radius(14);
     ui.add(button).clicked()
@@ -348,6 +383,9 @@ impl App {
             forced_zoom: options.zoom,
             eye: Vec3::new(0.0, 0.9, 4.0),
             chess: None,
+            panel: None,
+            screen_asked: false,
+            screen_granted: false,
             games: 0,
             hover: None,
             watching: None,
@@ -395,6 +433,10 @@ impl App {
         if let Some(name) = &options.posture {
             app.posture = POSTURES.iter().copied().find(|p| p == name).unwrap_or("stand");
         }
+        if options.takeover {
+            app.panel = Some(Panel::preview());
+        }
+        app.screen_asked = options.ask_screen;
         for (i, text) in options.say.into_iter().enumerate() {
             app.chat.push(Line { mine: i % 2 == 0, text });
         }
@@ -468,8 +510,8 @@ impl App {
         }
     }
 
-    fn request(&mut self, prompt: Prompt) {
-        let settings = Settings {
+    fn settings_now(&self) -> Settings {
+        Settings {
             language: self.language,
             speak: self.speak,
             posture: self.posture,
@@ -479,7 +521,11 @@ impl App {
             curtains_open: self.curtains_open,
             close_up: self.close_up,
             chess: self.chess.as_ref().map(|g| g.result.map_or_else(|| g.turn().description, |r| format!("It is over: {r}."))),
-        };
+        }
+    }
+
+    fn request(&mut self, prompt: Prompt) {
+        let settings = self.settings_now();
         self.reveal();
         if let Some(brain) = &self.brain {
             if brain.requests.send(Request { prompt, settings }).is_ok() {
@@ -529,6 +575,34 @@ impl App {
         self.request(Prompt::Chess(turn));
     }
 
+    /// The user's words while she is waiting to hear whether she may use the screen; true if
+    /// they agreed. Anything else leaves it refused.
+    fn answered_screen(&mut self, text: &str) -> bool {
+        let agreed = std::mem::take(&mut self.screen_asked) && is_yes(text);
+        self.screen_granted |= agreed;
+        agreed
+    }
+
+    /// Hands her the screen. Only the user can do this.
+    fn give_screen(&mut self, ctx: &egui::Context) {
+        let api = match Sarvam::new(&self.key) {
+            Ok(api) if self.brain.is_some() => api,
+            _ => {
+                self.error = Some("Add your API key first; she needs it to see the screen.".into());
+                return;
+            }
+        };
+        self.reveal();
+        let from = self.chat.len().saturating_sub(8);
+        let lines = self.chat[from..].iter().map(|l| (l.mine, l.text.clone())).collect();
+        match Panel::open(ctx, api, self.name(), self.language, self.speak, self.store.clone(), lines) {
+            Ok(panel) => {
+                (self.panel, self.panel_open, self.chess, self.playback, self.recorder) = (Some(panel), false, None, None, None);
+            }
+            Err(e) => self.error = Some(format!("Screen help: {e}")),
+        }
+    }
+
     /// The user touched a square.
     fn chess_click(&mut self, square: usize) {
         self.attended();
@@ -558,6 +632,9 @@ impl App {
         self.attended();
         self.reveal();
         self.chat.push(Line { mine: true, text: text.clone() });
+        if self.answered_screen(&text) {
+            return;
+        }
         self.request(Prompt::Text(text));
     }
 
@@ -590,7 +667,10 @@ impl App {
         let events: Vec<Event> = brain.events.try_iter().collect();
         for event in events {
             match event {
-                Event::Heard(text) => self.chat.push(Line { mine: true, text }),
+                Event::Heard(text) => {
+                    self.answered_screen(&text);
+                    self.chat.push(Line { mine: true, text });
+                }
                 Event::ChessMove { game, uci } => {
                     // An answer for a game since put away is ignored.
                     if let Some(g) = self.chess.as_mut().filter(|g| g.id == game) {
@@ -598,7 +678,8 @@ impl App {
                         self.error = None;
                     }
                 }
-                Event::Reply(Tagged { mood, posture, scene, outfit, lamp, curtains_open, close_up, chess, cues, text }) => {
+                Event::Reply(Tagged { mood, posture, scene, outfit, lamp, curtains_open, close_up, chess, screen, cues, text }) => {
+                    self.screen_asked |= screen && self.panel.is_none() && !self.screen_granted;
                     if let Some(outfit) = outfit {
                         self.wear(outfit);
                     }
@@ -626,7 +707,7 @@ impl App {
                 }
                 Event::Audio(wav) => {
                     // Never talk over the user while the microphone is open.
-                    if self.recorder.is_none() {
+                    if self.recorder.is_none() && self.panel.is_none() {
                         match Playback::start(&wav) {
                             Ok(p) => self.playback = Some(p),
                             Err(e) => self.error = Some(format!("Speaker: {e:#}")),
@@ -704,7 +785,7 @@ impl App {
         if self.alarm_sound.as_ref().is_some_and(Playback::finished) {
             self.alarm_sound = None;
         }
-        if !self.to_announce.is_empty() && self.alarm_sound.is_none() && !self.busy && self.brain.is_some() && self.recorder.is_none() {
+        if !self.to_announce.is_empty() && self.panel.is_none() && self.alarm_sound.is_none() && !self.busy && self.brain.is_some() && self.recorder.is_none() {
             let labels = std::mem::take(&mut self.to_announce).join(", ");
             self.initiate_with(&format!("the alarm '{labels}' just went off; tell the user now"));
         }
@@ -722,7 +803,7 @@ impl App {
 
         // Left alone for a few minutes, she goes to sit on her bed. This costs no requests.
         let idle = !self.busy && self.playback.is_none() && self.recorder.is_none() && self.draft.is_empty();
-        if !self.bored && idle && self.chess.is_none() && self.snapshot.is_none() && self.last_user.elapsed().as_secs_f32() > BORED_SECONDS {
+        if !self.bored && idle && self.panel.is_none() && self.chess.is_none() && self.snapshot.is_none() && self.last_user.elapsed().as_secs_f32() > BORED_SECONDS {
             self.bored = true;
             let pastime = if Local::now().second() % 2 == 0 { "read" } else { "sit" };
             self.move_to(Some(pastime), Some(Scene::Study));
@@ -749,6 +830,7 @@ impl App {
         }
         let quiet = !self.busy && self.playback.is_none() && self.recorder.is_none() && self.draft.is_empty();
         if self.initiate
+            && self.panel.is_none()
             && self.brain.is_some()
             && quiet
             && self.chess.is_none()
@@ -881,6 +963,7 @@ impl App {
             hour: clock.hour() as f32 + clock.minute() as f32 / 60.0,
             seat: avatar.seat,
             book,
+            desk: false,
             chess: self.chess.as_ref().map(|g| {
                 let last = g.moves.last().map_or([None; 2], |m| {
                     let square = |b: &[u8]| Some((b[1] - b'1') as usize * 8 + (b[0] - b'a') as usize);
@@ -927,6 +1010,72 @@ impl App {
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(callback) });
         if let Some(square) = clicked {
             self.chess_click(square);
+        }
+    }
+
+    /// Her at her computer, inside the screen-help panel.
+    fn draw_desk(&mut self, ui: &mut egui::Ui, rect: egui::Rect, look: Look) {
+        let now = Instant::now();
+        let dt = if self.snapshot.is_some() { 0.1 } else { now.duration_since(self.last_frame).as_secs_f32().min(0.1) };
+        self.last_frame = now;
+        let time = now.duration_since(self.started).as_secs_f32();
+        let Some(avatar) = &mut self.avatar else { return };
+        let s = avatar.height / 1.6;
+        avatar.animator.place_at(Vec3::ZERO);
+        avatar.animator.update(time, dt, "neutral", look.posture, look.voice, look.curious);
+        let world = avatar.animator.pose(&avatar.model, time, dt);
+        avatar.animator.skin(&avatar.model, &world, &mut avatar.vertices.lock().unwrap());
+
+        let target = Vec3::new(0.0, 0.93, 0.12) * s;
+        let eye = target + Vec3::new(0.42, 0.22, 1.0).normalize() * 2.15 * s;
+        let aspect = rect.width() / rect.height().max(1.0);
+        let view_proj = proj::perspective(30f32.to_radians(), aspect, 0.05, 50.0) * look_at_mat4(eye, target, Vec3::Y);
+        let room_view = view_proj * Mat4::from_scale(Vec3::splat(s));
+        let clock = Local::now();
+        let state = room::State {
+            lamp: self.lamp,
+            curtains: self.curtains,
+            feet: Vec3::ZERO,
+            hour: clock.hour() as f32 + clock.minute() as f32 / 60.0,
+            seat: avatar.seat,
+            book: None,
+            desk: true,
+            chess: None,
+        };
+        let lighting = Lighting {
+            tint: state.light().into(),
+            key: Vec3::new(0.1, 0.45, 0.9).normalize(),
+            eye,
+            rim: if self.lamp { Vec3::new(0.3, 0.19, 0.09) } else { Vec3::new(0.05, 0.07, 0.14) },
+            rim_from: (room::LAMP * s - target).normalize(),
+        };
+        let (room, renderer, vertices) = (self.room.clone(), avatar.renderer.clone(), avatar.vertices.clone());
+        let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
+            let gl = painter.gl();
+            render::clear_depth(gl);
+            if let Some(room) = &room {
+                room.draw(gl, room_view, &state);
+            }
+            renderer.lock().unwrap().draw(gl, view_proj, &vertices.lock().unwrap(), Blush::default(), &lighting);
+        });
+        ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(callback) });
+    }
+
+    /// Back from the screen: what happened there joins the conversation and her memory.
+    fn take_back(&mut self, mut panel: Panel) {
+        let (lines, done) = panel.talk();
+        let mut turns: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|(mine, text)| serde_json::json!({"role": if *mine { "user" } else { "assistant" }, "content": text}))
+            .collect();
+        if !done.is_empty() {
+            let content = format!("(While using the screen I did: {}.)", done.join("; "));
+            turns.push(serde_json::json!({"role": "assistant", "content": content}));
+        }
+        self.chat.extend(lines.into_iter().map(|(mine, text)| Line { mine, text }));
+        let settings = self.settings_now();
+        if let Some(brain) = self.brain.as_ref().filter(|_| !turns.is_empty()) {
+            let _ = brain.requests.send(Request { prompt: Prompt::Remember(turns), settings });
         }
     }
 
@@ -1222,6 +1371,25 @@ impl App {
                         });
                     });
                 }
+                // Asked once she has finished saying so.
+                if self.screen_asked && self.pending_text.is_none() && !self.panel_open {
+                    card(14).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                        ui.label(RichText::new("Can I use your screen?").strong());
+                        ui.label(
+                            RichText::new("Screenshots go to Sarvam. I ask before anything risky. Esc stops me.")
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                        ui.horizontal(|ui| {
+                            if chip(ui, true, "Yes, go ahead") {
+                                (self.screen_asked, self.screen_granted) = (false, true);
+                            }
+                            if chip(ui, false, "Not now") {
+                                self.screen_asked = false;
+                            }
+                        });
+                    });
+                }
                 self.message_bar(ui, width);
             });
     }
@@ -1294,6 +1462,21 @@ impl eframe::App for App {
         }
         self.poll();
         self.tick();
+        if std::mem::take(&mut self.screen_granted) {
+            self.give_screen(&ui.ctx().clone());
+        }
+        if self.panel.is_some() {
+            let mut panel_is = self.panel.take().expect("checked above");
+            if panel_is.show(ui, |ui, rect, look| self.draw_desk(ui, rect, look)) {
+                self.panel = Some(panel_is);
+            } else {
+                self.take_back(panel_is);
+                (self.last_activity, self.last_user) = (Instant::now(), Instant::now());
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            self.handle_snapshot(&ui.ctx().clone());
+            return;
+        }
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(Color32::WHITE))

@@ -40,6 +40,8 @@ pub struct State {
     /// Where the book is while she reads.
     /// Its place and the way it is turned.
     pub book: Option<(Vec3, f32)>,
+    /// Her chair, desk and laptop, while she works on the user's screen.
+    pub desk: bool,
     /// The chess table, while a game is on.
     pub chess: Option<Set>,
 }
@@ -225,6 +227,29 @@ impl Builder {
         }
     }
 
+    /// The chair she sits on, facing the viewer across a desk with an open laptop.
+    fn computer_desk(&mut self, seat: f32) {
+        let (wood, dark, metal) = (rgb(150, 104, 72), rgb(84, 56, 44), rgb(178, 184, 200));
+        // Chair: seat, back and legs.
+        self.cuboid([-0.2, seat - 0.06, -0.2], [0.2, seat - 0.015, 0.14], dark);
+        self.cuboid([-0.2, seat, -0.23], [0.2, seat + 0.5, -0.18], dark);
+        for (x, z) in [(-0.18, -0.21), (0.15, -0.21), (-0.18, 0.1), (0.15, 0.1)] {
+            self.cuboid([x, 0.0, z], [x + 0.03, seat - 0.06, z + 0.03], dark);
+        }
+        // Desk.
+        let top = seat + 0.22;
+        self.cuboid([-0.56, top - 0.035, 0.2], [0.56, top, 0.66], wood);
+        for (x, z) in [(-0.53, 0.23), (0.49, 0.23), (-0.53, 0.59), (0.49, 0.59)] {
+            self.cuboid([x, 0.0, z], [x + 0.04, top - 0.035, z + 0.04], wood);
+        }
+        // Laptop: the keyboard faces her, the back of the screen faces us.
+        self.cuboid([-0.17, top, 0.26], [0.17, top + 0.012, 0.46], metal);
+        self.cuboid([-0.17, top + 0.012, 0.45], [0.17, top + 0.21, 0.462], metal);
+        self.disc(Vec3::new(0.0, top + 0.12, 0.464), 0.022, rgb(150, 210, 255), 1.0);
+        // A mug.
+        self.cone(Vec3::new(0.34, top, 0.38), 0.032, 0.036, 0.075, rgb(232, 120, 140), 0.0);
+    }
+
     /// A row of books standing on a shelf.
     fn books(&mut self, x: [f32; 2], y: f32, z: [f32; 2], tallest: f32, seed: usize) {
         let colors = [rgb(176, 72, 80), rgb(70, 110, 160), rgb(92, 140, 100), rgb(214, 170, 84), rgb(128, 92, 160), rgb(225, 214, 196), rgb(60, 70, 96)];
@@ -372,6 +397,9 @@ fn build(state: &State) -> Vec<Vertex> {
     }
 
     // An open book in her hands.
+    if state.desk {
+        b.computer_desk(state.seat);
+    }
     if let Some((p, yaw)) = state.book {
         let turn = glam::Quat::from_rotation_y(yaw);
         for side in [-1.0f32, 1.0] {

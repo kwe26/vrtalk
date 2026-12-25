@@ -202,7 +202,16 @@ impl Animator {
         } else if !walking && matches!(posture, "kneel" | "sit") && mood == "neutral" {
             (goal.left, goal.right) = (gesture::LAP, gesture::LAP);
         }
-        if mood == "neutral" && posture != "read" {
+        if posture == "type" && quiet_hands {
+            (goal.left, goal.right) = (gesture::TYPING, gesture::TYPING);
+            // The hands tap in turn.
+            goal.left.hand.y += (time * 13.0).sin().max(0.0) * 0.035;
+            goal.right.hand.y += (time * 13.0 + 2.1).sin().max(0.0) * 0.035;
+            goal.head.x += 0.16;
+        } else if posture == "desk" && mood == "neutral" {
+            (goal.left, goal.right) = (gesture::TYPING, gesture::TYPING);
+        }
+        if mood == "neutral" && !matches!(posture, "read" | "type") {
             // One hand, then the other, moves as she explains.
             let beat = (time * 0.9).sin();
             goal.right = goal.right.mix(gesture::TALKING, self.talk * beat.max(0.0));

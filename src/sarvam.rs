@@ -7,6 +7,8 @@ use std::time::Duration;
 
 const BASE: &str = "https://api.sarvam.ai";
 pub const CHAT_MODEL: &str = "sarvam-105b";
+/// Reads screenshots; the cheapest DeepSeek on Sarvam that takes images.
+pub const VISION_MODEL: &str = "deepseekv4.1-flash-1214";
 /// The voice is always Ritu. Bulbul v4 Flash has Ritu for English and Hindi but not for Odia,
 /// which therefore uses her v3 voice.
 fn voice(language: Language) -> (&'static str, &'static str) {
@@ -171,6 +173,30 @@ impl Sarvam {
         let mut value = self.send("Chat", self.http.post(format!("{}/v2/chat/completions", self.base)).json(&body))?;
         let message = value["choices"][0]["message"].take();
         if message.is_object() { Ok(message) } else { Err(ApiError::new("Chat returned no message")) }
+    }
+
+    /// One step of using the screen: the model must answer with a tool call. It thinks hard
+    /// first; if that used up the whole reply, it is asked again with less thought.
+    pub fn act(&self, messages: &[Value], tools: &[Value]) -> Result<Value, ApiError> {
+        let message = self.act_with(messages, tools, "high")?;
+        let empty = message["tool_calls"].as_array().is_none_or(Vec::is_empty)
+            && message["content"].as_str().is_none_or(|c| c.trim().is_empty());
+        if empty { self.act_with(messages, tools, "low") } else { Ok(message) }
+    }
+
+    fn act_with(&self, messages: &[Value], tools: &[Value], effort: &str) -> Result<Value, ApiError> {
+        let body = json!({
+            "model": VISION_MODEL,
+            "messages": messages,
+            "temperature": 0.2,
+            "max_tokens": 8192,
+            "reasoning_effort": effort,
+            "tools": tools,
+            "tool_choice": "required",
+        });
+        let mut value = self.send("Screen help", self.http.post(format!("{}/v2/chat/completions", self.base)).json(&body))?;
+        let message = value["choices"][0]["message"].take();
+        if message.is_object() { Ok(message) } else { Err(ApiError::new("Screen help returned no message")) }
     }
 
     /// Returns WAV bytes.

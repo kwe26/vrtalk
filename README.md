@@ -26,6 +26,26 @@ A small desktop window with a VRM avatar you can talk to, using Sarvam's APIs.
 </tr>
 </table>
 
+## Screen help
+
+Just ask her to do or look at something on your computer ("open Notepad and write my list", "what
+is this error?"). She asks **Can I use your screen?**; answer with the button or a plain "yes". The
+window then shrinks into the bottom right corner with a red dot, "Ume is using your screen", and
+shows her at her computer. She carries on the same conversation, and remembers it afterwards.
+
+- She clicks buttons, fields and links by name where Windows lists them, and otherwise by position.
+- Low and medium risk actions go ahead by themselves. High risk ones (deleting, sending, buying,
+  installing, running commands and the like) ask first. The model judges the risk, and the app also
+  asks for controls named Delete, Send, Pay and similar. **Ask before every action** asks for all.
+- **Esc** or **Stop** ends it at once.
+- **Live voice** keeps the microphone open and sends each sentence after a short pause. It does not
+  listen while she is speaking.
+- Screenshots of your main monitor (never her own window), and the names of the controls on it, go
+  to Sarvam's `deepseekv4.1-flash-1214` and are not saved. Close anything private first.
+- She can make mistakes or misjudge a risk, and text on screen could try to mislead her. Keep an eye
+  on her.
+- Windows does not let her type into programs running as administrator.
+
 ## Run
 
 ```powershell
