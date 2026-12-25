@@ -7,10 +7,16 @@ use std::time::Duration;
 
 const BASE: &str = "https://api.sarvam.ai";
 pub const CHAT_MODEL: &str = "sarvam-105b";
-pub const TTS_MODEL: &str = "bulbul:v3";
+/// The voice is always Ritu. Bulbul v4 Flash has Ritu for English and Hindi but not for Odia,
+/// which therefore uses her v3 voice.
+fn voice(language: Language) -> (&'static str, &'static str) {
+    match language {
+        Language::English => ("bulbul:v4-flash", "ritu_en_edtech"),
+        Language::Hindi => ("bulbul:v4-flash", "ritu_hi_conversation"),
+        Language::Odia => ("bulbul:v3", "ritu"),
+    }
+}
 pub const STT_MODEL: &str = "saaras:v4";
-/// Female bulbul:v3 voices.
-pub const VOICES: [&str; 8] = ["ritu", "priya", "neha", "pooja", "simran", "kavya", "shreya", "ishita"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Language {
@@ -44,6 +50,43 @@ impl Language {
             Language::Hindi => "Speak only in Hindi, written in Devanagari script.",
             Language::Odia => "Speak only in Odia, written in Odia script.",
         }
+    }
+}
+
+/// How a line is delivered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Style {
+    /// 1.0 is normal speed.
+    pub pace: f32,
+    /// Higher is more lively and varied.
+    pub temperature: f32,
+    /// 0.0 is her natural pitch.
+    pub pitch: f32,
+}
+
+impl Style {
+    /// Chosen from her emotion; weather reports get a clear presenter's delivery.
+    pub fn of(mood: &str, report: bool) -> Style {
+        let (pace, temperature) = match mood {
+            _ if report => (0.95, 0.4),
+            "excited" | "laughing" => (1.12, 0.9),
+            "happy" | "wave" | "proud" | "wink" => (1.05, 0.75),
+            "surprised" | "scared" => (1.1, 0.8),
+            "sad" | "crying" => (0.86, 0.5),
+            "sleepy" => (0.8, 0.4),
+            "shy" | "love" | "embarrassed" | "pleading" => (0.92, 0.65),
+            "angry" | "pout" | "determined" => (1.02, 0.7),
+            "thinking" | "confused" | "relaxed" => (0.92, 0.5),
+            _ => (1.0, 0.6),
+        };
+        let pitch = match mood {
+            _ if report => 0.0,
+            "excited" | "laughing" | "surprised" | "scared" => 0.08,
+            "happy" | "wave" | "wink" | "curious" => 0.04,
+            "sad" | "crying" | "sleepy" => -0.08,
+            _ => 0.0,
+        };
+        Style { pace, temperature, pitch }
     }
 }
 
@@ -106,16 +149,23 @@ impl Sarvam {
     }
 
     /// Returns the assistant message object (which may contain tool calls).
-    pub fn chat(&self, messages: &[Value], tools: Option<&Value>) -> Result<Value, ApiError> {
+    pub fn chat(&self, messages: &[Value], tools: &[Value]) -> Result<Value, ApiError> {
+        self.chat_with(messages, tools, true)
+    }
+
+    /// Thinking counts against the reply's length limit and can use all of it, leaving no
+    /// answer; `think: false` turns it off.
+    pub fn chat_with(&self, messages: &[Value], tools: &[Value], think: bool) -> Result<Value, ApiError> {
         let mut body = json!({
             "model": CHAT_MODEL,
             "messages": messages,
             "temperature": 0.7,
-            "max_tokens": 2048,
-            "reasoning_effort": "low",
+            // The most the starter plan allows.
+            "max_tokens": 4096,
+            "reasoning_effort": if think { json!("low") } else { Value::Null },
         });
-        if let Some(tool) = tools {
-            body["tools"] = json!([tool]);
+        if !tools.is_empty() {
+            body["tools"] = json!(tools);
             body["tool_choice"] = json!("auto");
         }
         let mut value = self.send("Chat", self.http.post(format!("{}/v2/chat/completions", self.base)).json(&body))?;
@@ -124,15 +174,21 @@ impl Sarvam {
     }
 
     /// Returns WAV bytes.
-    pub fn speak(&self, text: &str, language: Language, voice: &str) -> Result<Vec<u8>, ApiError> {
+    pub fn speak(&self, text: &str, language: Language, style: Style) -> Result<Vec<u8>, ApiError> {
         let text: String = text.chars().take(2500).collect();
-        let body = json!({
+        let (model, speaker) = voice(language);
+        let mut body = json!({
             "text": text,
             "language_code": language.code(),
-            "speaker": voice,
-            "model": TTS_MODEL,
+            "speaker": speaker,
+            "model": model,
             "speech_sample_rate": 24000,
+            "pace": style.pace,
+            "temperature": style.temperature,
         });
+        if model == "bulbul:v4-flash" {
+            body["pitch"] = json!(style.pitch);
+        }
         let value = self.send("Text to speech", self.http.post(format!("{}/text-to-speech", self.base)).json(&body))?;
         let encoded = value["audios"][0].as_str().ok_or_else(|| ApiError::new("Text to speech returned no audio"))?;
         base64::engine::general_purpose::STANDARD
@@ -140,7 +196,9 @@ impl Sarvam {
             .map_err(|e| ApiError::new(format!("Bad audio data: {e}")))
     }
 
-    pub fn transcribe(&self, wav: Vec<u8>, language: Language) -> Result<String, ApiError> {
+    /// The language is detected from the audio, so speaking Hindi or Odia while another language
+    /// is selected is still understood.
+    pub fn transcribe(&self, wav: Vec<u8>) -> Result<String, ApiError> {
         let file = multipart::Part::bytes(wav)
             .file_name("speech.wav")
             .mime_str("audio/wav")
@@ -149,7 +207,7 @@ impl Sarvam {
             .part("file", file)
             .text("model", STT_MODEL)
             .text("mode", "transcribe")
-            .text("language_code", language.code());
+            .text("language_code", "unknown");
         let value = self.send("Speech to text", self.http.post(format!("{}/speech-to-text", self.base)).multipart(form))?;
         Ok(value["transcript"].as_str().unwrap_or("").trim().to_string())
     }

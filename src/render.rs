@@ -2,9 +2,8 @@
 
 use crate::avatar::Vertex;
 use crate::vrm::{AlphaMode, Model};
-use crate::wardrobe::Look;
 use eframe::glow::{self, HasContext};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 const VERTEX_SHADER: &str = r#"
 uniform mat4 u_view_proj;
@@ -27,30 +26,36 @@ precision highp float;
 uniform sampler2D u_texture;
 uniform vec4 u_color;
 uniform vec3 u_shade;
-uniform vec3 u_tint;
-uniform float u_tinted;
 uniform float u_cutoff;
 uniform float u_blend;
 in vec3 v_normal;
 in vec2 v_uv;
 in vec3 v_position;
 uniform float u_blush;
+uniform vec3 u_light;
+uniform vec3 u_key;
+uniform vec3 u_eye;
+uniform vec3 u_rim;
+uniform vec3 u_rim_from;
 uniform vec3 u_cheek_left;
 uniform vec3 u_cheek_right;
 out vec4 o_color;
 void main() {
     vec4 c = texture(u_texture, v_uv) * u_color;
     if (c.a < u_cutoff) discard;
-    if (u_tinted > 0.5) {
-        float grey = dot(c.rgb, vec3(0.299, 0.587, 0.114));
-        c.rgb = clamp(u_tint * grey * 1.18, 0.0, 1.0);
-    }
-    float light = dot(normalize(v_normal), normalize(vec3(0.3, 0.45, 0.85)));
+    vec3 n = normalize(v_normal);
+    float light = dot(n, u_key);
     float lit = smoothstep(-0.15, 0.25, light);
     c.rgb *= mix(mix(u_shade, vec3(1.0), 0.45), vec3(1.0), lit);
     if (u_blush > 0.0) {
         float d = min(distance(v_position, u_cheek_left), distance(v_position, u_cheek_right));
         c.rgb = mix(c.rgb, vec3(1.0, 0.45, 0.5), u_blush * 0.55 * smoothstep(0.032, 0.004, d));
+    }
+    c.rgb *= u_light;
+    if (u_blend < 0.5) {
+        // A thin edge of light on the side that faces the lamp.
+        float edge = pow(1.0 - abs(dot(n, normalize(u_eye - v_position))), 3.0);
+        c.rgb += u_rim * edge * smoothstep(-0.1, 0.6, dot(n, u_rim_from));
     }
     o_color = vec4(c.rgb, u_blend > 0.5 ? c.a : 1.0);
 }
@@ -71,6 +76,25 @@ pub struct Blush {
     pub cheeks: [[f32; 3]; 2],
 }
 
+/// How she is lit.
+#[derive(Clone, Copy)]
+pub struct Lighting {
+    pub tint: Vec3,
+    /// Towards the main light.
+    pub key: Vec3,
+    pub eye: Vec3,
+    /// Colour of the light catching her edge, and where it comes from.
+    pub rim: Vec3,
+    pub rim_from: Vec3,
+}
+
+impl Lighting {
+    /// The open-air scenes.
+    pub fn daylight() -> Self {
+        Lighting { tint: Vec3::ONE, key: Vec3::new(0.3, 0.45, 0.85).normalize(), eye: Vec3::Z * 4.0, rim: Vec3::ZERO, rim_from: Vec3::Y }
+    }
+}
+
 struct Draw {
     face_skin: bool,
     color: [f32; 4],
@@ -79,6 +103,15 @@ struct Draw {
     cutoff: f32,
     double_sided: bool,
     texture: Option<usize>,
+}
+
+/// Starts a fresh depth buffer for this frame's 3D drawing.
+pub fn clear_depth(gl: &glow::Context) {
+    unsafe {
+        gl.depth_mask(true);
+        gl.clear_depth_f32(1.0);
+        gl.clear(glow::DEPTH_BUFFER_BIT);
+    }
 }
 
 pub struct Renderer {
@@ -112,12 +145,12 @@ unsafe fn texture(gl: &glow::Context, w: u32, h: u32, data: &[u8]) -> Result<glo
     }
 }
 
-unsafe fn compile(gl: &glow::Context) -> Result<glow::Program, String> {
+pub unsafe fn compile(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
     unsafe {
         let header = if gl.version().is_embedded { "#version 300 es\n" } else { "#version 330\n" };
         let program = gl.create_program()?;
         let mut shaders = Vec::new();
-        for (kind, source) in [(glow::VERTEX_SHADER, VERTEX_SHADER), (glow::FRAGMENT_SHADER, FRAGMENT_SHADER)] {
+        for (kind, source) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
             let shader = gl.create_shader(kind)?;
             gl.shader_source(shader, &format!("{header}{source}"));
             gl.compile_shader(shader);
@@ -142,7 +175,7 @@ unsafe fn compile(gl: &glow::Context) -> Result<glow::Program, String> {
 impl Renderer {
     pub fn new(gl: &glow::Context, model: &Model) -> Result<Self, String> {
         unsafe {
-            let program = compile(gl)?;
+            let program = compile(gl, VERTEX_SHADER, FRAGMENT_SHADER)?;
             let white = texture(gl, 1, 1, &[255; 4])?;
             let limit = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) as u32;
             let mut textures = Vec::new();
@@ -192,19 +225,26 @@ impl Renderer {
         }
     }
 
-    /// Draws into the current viewport. `looks` is indexed by material.
-    pub fn draw(&self, gl: &glow::Context, view_proj: Mat4, vertices: &[Vec<Vertex>], looks: &[Look], blush: Blush) {
+    /// Draws into the current viewport, over whatever already has depth there.
+    pub fn draw(&self, gl: &glow::Context, view_proj: Mat4, vertices: &[Vec<Vertex>], blush: Blush, lighting: &Lighting) {
         unsafe {
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             gl.depth_mask(true);
-            gl.clear_depth_f32(1.0);
-            gl.clear(glow::DEPTH_BUFFER_BIT);
             gl.use_program(Some(self.program));
             let loc = |name| gl.get_uniform_location(self.program, name);
             gl.uniform_matrix_4_f32_slice(loc("u_view_proj").as_ref(), false, &view_proj.to_cols_array());
             gl.uniform_1_i32(loc("u_texture").as_ref(), 0);
             gl.active_texture(glow::TEXTURE0);
+            for (name, value) in [
+                ("u_light", lighting.tint),
+                ("u_key", lighting.key),
+                ("u_eye", lighting.eye),
+                ("u_rim", lighting.rim),
+                ("u_rim_from", lighting.rim_from),
+            ] {
+                gl.uniform_3_f32_slice(loc(name).as_ref(), &value.to_array());
+            }
             gl.uniform_3_f32_slice(loc("u_cheek_left").as_ref(), &blush.cheeks[0]);
             gl.uniform_3_f32_slice(loc("u_cheek_right").as_ref(), &blush.cheeks[1]);
 
@@ -219,8 +259,7 @@ impl Renderer {
                 }
                 for (mesh, verts) in self.meshes.iter().zip(vertices) {
                     let m = &self.materials[mesh.material];
-                    let look = looks.get(mesh.material).copied().unwrap_or_default();
-                    if (m.alpha == AlphaMode::Blend) != blend_pass || look.hidden {
+                    if (m.alpha == AlphaMode::Blend) != blend_pass {
                         continue;
                     }
                     if m.double_sided {
@@ -234,9 +273,6 @@ impl Renderer {
                     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                     gl.uniform_4_f32_slice(loc("u_color").as_ref(), &m.color);
                     gl.uniform_3_f32_slice(loc("u_shade").as_ref(), &m.shade);
-                    let tint = look.tint.unwrap_or([1.0; 3]);
-                    gl.uniform_3_f32_slice(loc("u_tint").as_ref(), &tint);
-                    gl.uniform_1_f32(loc("u_tinted").as_ref(), if look.tint.is_some() { 1.0 } else { 0.0 });
                     let cutoff = match m.alpha {
                         AlphaMode::Mask => m.cutoff,
                         AlphaMode::Blend => 0.004,

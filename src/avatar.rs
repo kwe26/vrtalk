@@ -30,9 +30,19 @@ pub struct Animator {
     spin: f32,
     posture: &'static str,
     springs: Springs,
+    /// Where she is, and where she is heading.
+    pub place: Vec3,
+    goal: Vec3,
+    heading: f32,
+    /// How much she is in the middle of saying something, 0..1.
+    talk: f32,
 }
 
-const FACES: [&str; 8] = ["happy", "angry", "sad", "relaxed", "surprised", "ou", "oh", "aa"];
+/// Walking stops here, in front of the bed (metres along z, for a 1.6 m avatar).
+const BED_EDGE: f32 = -0.3;
+/// Which way she turns to sit: knees towards the window rather than towards the camera.
+const SIDE_ON: f32 = -0.8;
+
 const FINGERS: [&str; 4] = ["Index", "Middle", "Ring", "Little"];
 
 /// Orthonormal frame from a main direction and a rough second one.
@@ -87,11 +97,30 @@ impl Animator {
             spin: 0.0,
             posture: "stand",
             springs: Springs::default(),
+            place: Vec3::ZERO,
+            goal: Vec3::ZERO,
+            heading: 0.0,
+            talk: 0.0,
         }
     }
 
+    /// The way her body is turned.
+    pub fn heading(&self) -> f32 {
+        self.heading
+    }
+
+    /// Sends her walking to a spot on the floor.
+    pub fn go_to(&mut self, spot: Vec3) {
+        self.goal = spot;
+    }
+
+    /// Puts her there at once.
+    pub fn place_at(&mut self, spot: Vec3) {
+        (self.place, self.goal) = (spot, spot);
+    }
+
     /// Advances face and body towards the given mood. `voice` is the loudness of speech, 0..1.
-    pub fn update(&mut self, time: f32, dt: f32, mood: &str, posture: &'static str, voice: f32) {
+    pub fn update(&mut self, time: f32, dt: f32, mood: &str, posture: &'static str, voice: f32, curious: bool) {
         if time >= self.next_blink {
             self.blink_started = time;
             // Irregular but deterministic: between 2 and 6 seconds.
@@ -104,28 +133,89 @@ impl Animator {
         self.mouth += (target - self.mouth) * (dt * 18.0).min(1.0);
 
         let face = gesture::face(mood);
-        let wanted = |name: &str| face.iter().find(|f| f.0 == name).map_or(0.0, |f| f.1);
-        for name in FACES {
+        // While she speaks or listens, curious brows and eyes lie over whatever she feels.
+        let extra: gesture::Face = if curious { gesture::face("curious") } else { &[] };
+        let wanted = |name: &str| {
+            let of = |f: gesture::Face| f.iter().find(|f| f.0 == name).map_or(0.0, |f| f.1);
+            // The mouth is left to the words.
+            of(face).max(if name.contains("MTH") { 0.0 } else { of(extra) })
+        };
+        // Every shape any mood uses, so that each one can also fade out again.
+        for name in gesture::GESTURES.iter().flat_map(|g| gesture::face(g)).map(|f| f.0).chain(["aa"]) {
+            if name == "blink" {
+                continue;
+            }
             let w = self.weights.entry(name).or_insert(0.0);
             *w += (wanted(name) - *w) * (dt * 6.0).min(1.0);
         }
         let mouth = self.weights["aa"].max(self.mouth * 0.9);
         self.weights.insert("lips", mouth);
-        self.weights.insert("blink", blink.max(wanted("blink")));
+        // Eyes already shut by the mood must not be shut twice.
+        let shut = ["Fcl_EYE_Close_L", "Fcl_EYE_Joy", "happy"].iter().any(|n| wanted(n) > 0.5);
+        self.weights.insert("blink", if shut { 0.0 } else { blink.max(wanted("blink")) });
 
         if posture == "spin" && self.posture != "spin" {
             self.spin = 1.0;
         }
         self.posture = posture;
         self.spin = (self.spin - dt / 1.4).max(0.0);
-        self.body = self.body.mix(gesture::posture(posture, time), (dt * 6.0).min(1.0));
+        // Walk there first; sit down (or do anything else) on arrival.
+        // The bed is only entered and left straight from its front, never walked through.
+        let on_bed = |p: Vec3| p.z < BED_EDGE - 0.005;
+        let front_of = |p: Vec3| Vec3::new(p.x, p.y, BED_EDGE);
+        let sliding = (on_bed(self.place) && self.goal.distance(self.place) > 0.015 && !on_bed(self.goal))
+            || (on_bed(self.goal) && (on_bed(self.place) || self.place.distance(front_of(self.goal)) < 0.02));
+        let next = match (on_bed(self.place), on_bed(self.goal)) {
+            (true, false) => front_of(self.place),
+            (false, true) if !sliding => front_of(self.goal),
+            _ => self.goal,
+        };
+        let away = next - self.place;
+        let distance = away.length();
+        let walking = !sliding && distance > 0.015;
+        let mut body = gesture::posture(if walking { "stand" } else { posture }, time);
+        let mut facing = if gesture::seated(posture) { SIDE_ON } else { 0.0 };
+        if sliding {
+            self.place += away.normalize_or_zero() * (dt * 0.45).min(distance);
+        }
+        if walking {
+            self.place += away / distance * (dt * 0.6).min(distance);
+            facing = away.x.atan2(away.z).clamp(-1.1, 1.1);
+            for (side, phase) in [(0, 0.0), (1, std::f32::consts::PI)] {
+                let step = (time * 6.5 + phase).sin();
+                body.thigh[side] = Vec3::new(0.0, -1.0, 0.3 * step);
+                body.shin[side] = Vec3::new(0.0, -1.0, 0.3 * step - 0.35 * (time * 6.5 + phase).cos().max(0.0));
+            }
+        }
+        self.heading += (facing - self.heading) * (dt * 5.0).min(1.0);
+        self.body = self.body.mix(body, (dt * if walking { 14.0 } else { 5.0 }).min(1.0));
+        // Rises quickly with the voice and fades slowly, so pauses between words do not count.
+        let speaking = if voice > 0.02 { 1.0 } else { 0.0 };
+        self.talk += (speaking - self.talk) * (dt * if speaking > self.talk { 4.0 } else { 1.2 }).min(1.0);
 
         let mut goal = gesture::pose(mood, time);
-        // Kneeling with nothing else to express, her hands rest in her lap.
-        if mood == "neutral" && posture == "kneel" {
-            goal.left = gesture::LAP;
-            goal.right = gesture::LAP;
+        // With nothing else to express, her hands rest in her lap or hold the book.
+        let quiet_hands = matches!(mood, "neutral" | "relaxed" | "thinking" | "curious");
+        if !walking && posture == "read" && quiet_hands {
+            (goal.left, goal.right) = (gesture::BOOK, gesture::BOOK);
+            goal.head.x += 0.24;
+        } else if !walking && matches!(posture, "kneel" | "sit") && mood == "neutral" {
+            (goal.left, goal.right) = (gesture::LAP, gesture::LAP);
         }
+        if mood == "neutral" && posture != "read" {
+            // One hand, then the other, moves as she explains.
+            let beat = (time * 0.9).sin();
+            goal.right = goal.right.mix(gesture::TALKING, self.talk * beat.max(0.0));
+            goal.left = goal.left.mix(gesture::TALKING, self.talk * (-beat).max(0.0));
+        }
+        // Sitting side-on, she still looks at you.
+        if !walking && gesture::seated(posture) {
+            goal.head.y -= SIDE_ON * 0.7;
+        }
+        if curious && mood == "neutral" {
+            goal.head.z += 0.11;
+        }
+        goal.head += Vec3::new((time * 4.3).sin() * 0.045, (time * 1.7).sin() * 0.07, (time * 2.3).sin() * 0.03) * self.talk;
         let t = (dt * 7.0).min(1.0);
         let ease = |a: f32, b: f32| a + (b - a) * t;
         self.current = Pose {
@@ -266,7 +356,7 @@ impl Animator {
         // One full turn, easing in and out.
         let done = 1.0 - self.spin;
         let turned = done * done * (3.0 - 2.0 * done) * std::f32::consts::TAU;
-        let root = Mat4::from_quat(Quat::from_rotation_y(turned) * front);
+        let root = Mat4::from_quat(Quat::from_rotation_y(turned + self.heading) * front);
         let lower_legs: Vec<(usize, usize)> = ["left", "right"]
             .iter()
             .filter_map(|s| {
@@ -294,11 +384,12 @@ impl Animator {
             let local = Mat4::from_scale_rotation_translation(node.scale, rotation, node.translation);
             world[i] = parent_of(i, &world) * local;
         }
-        let shift = Vec3::new(
-            self.body.sway * self.height,
-            self.grounding(model, &world) + self.body.lift * self.height,
-            0.0,
-        );
+        let shift = self.place
+            + Vec3::new(
+                self.body.sway * self.height,
+                self.grounding(model, &world) + self.body.lift * self.height,
+                0.0,
+            );
         let shift = Mat4::from_translation(shift);
         for m in &mut world {
             *m = shift * *m;
@@ -320,7 +411,21 @@ impl Animator {
             None => shift * root,
             Some(_) => parent_of(i, world),
         };
-        self.springs.apply(model, &self.order, &mut world, &legs, dt, moved_root);
+        // Seated, the front of a skirt or coat lies forward over her lap instead of hanging.
+        let seat = ((self.body.thigh[0].z + self.body.thigh[1].z) * 0.5).clamp(0.0, 1.0);
+        let mut drape: HashMap<usize, Quat> = HashMap::new();
+        if seat > 0.01 {
+            for spring in model.springs.iter().filter(|s| s.near_legs) {
+                let root = spring.joints[0].node;
+                let name = &model.nodes[root].name;
+                let angle = if name.contains("front") { 1.45 } else if name.contains("side") { 0.8 } else { continue };
+                let turn = front * Quat::from_rotation_x(-angle * seat) * front.inverse();
+                let rest = self.parent_rest[root];
+                drape.insert(root, rest.inverse() * turn * rest * model.nodes[root].rotation);
+            }
+        }
+        let rest_of = |i: usize| drape.get(&i).copied().unwrap_or(model.nodes[i].rotation);
+        self.springs.apply(model, &self.order, &mut world, &legs, dt, rest_of, moved_root);
         world
     }
 
@@ -347,6 +452,12 @@ impl Animator {
             }
         }
 
+        // A long coat follows the hips and both thighs at once, which folds it into a disc when
+        // she sits. Seated, its front follows the lap and its back stays with the hips.
+        let seat = ((self.body.thigh[0].z + self.body.thigh[1].z) * 0.5).clamp(0.0, 1.0);
+        let coat = seat > 0.01 && model.nodes.iter().any(|n| n.name.contains("coatskirt"));
+        let lap = ["hips", "leftUpperLeg", "rightUpperLeg"].map(|b| model.bones.get(b).copied());
+
         out.resize_with(model.primitives.len(), Vec::new);
         for (prim, verts) in model.primitives.iter().zip(out.iter_mut()) {
             let mut positions = prim.positions.clone();
@@ -357,6 +468,17 @@ impl Animator {
                     }
                 }
             }
+            // Hips, left thigh and right thigh in this primitive's skin.
+            let coat_bones = match (coat && model.materials[prim.material].name.to_lowercase().contains("tops"), prim.skin) {
+                (true, Some(s)) => {
+                    let find = |node: Option<usize>| model.skins[s].joints.iter().position(|&j| Some(j) == node);
+                    match lap.map(find) {
+                        [Some(hips), Some(left), Some(right)] => Some((s, hips, left, right)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
             verts.clear();
             for (i, &p) in positions.iter().enumerate() {
                 let matrix = match prim.skin {
@@ -369,6 +491,24 @@ impl Animator {
                                 if let Some(j) = palette.get(prim.joints[i][k] as usize) {
                                     m += *j * w;
                                 }
+                            }
+                        }
+                        if let (Some((s, hips, left, right)), Some(hip_node)) = (coat_bones, lap[0]) {
+                            let ramp = |x: f32| {
+                                let t = x.clamp(0.0, 1.0);
+                                t * t * (3.0 - 2.0 * t)
+                            };
+                            let hip = self.rest[hip_node];
+                            let size = self.height / 1.6;
+                            // Only what hangs below the waist, more the lower it is.
+                            let below = ramp((hip.y + 0.04 * size - p.y) / (0.1 * size));
+                            if below > 0.0 {
+                                let ahead = if model.faces_back { hip.z - p.z } else { p.z - hip.z };
+                                let front = ramp(ahead / (0.09 * size) + 0.5);
+                                let leftness = ramp((p.x - hip.x) / (0.1 * size) * (self.rest[model.skins[s].joints[left]].x - hip.x).signum() + 0.5);
+                                let thigh = palette[right] * (1.0 - leftness) + palette[left] * leftness;
+                                let target = palette[hips] * (1.0 - front) + thigh * front;
+                                m = m * (1.0 - below * seat) + target * (below * seat);
                             }
                         }
                         m
@@ -395,7 +535,7 @@ mod tests {
         let dt = 1.0 / 60.0;
         for frame in 0..(seconds * 60.0) as usize {
             let time = frame as f32 * dt;
-            animator.update(time, dt, "neutral", posture, 0.0);
+            animator.update(time, dt, "neutral", posture, 0.0, false);
             let world = animator.pose(model, time, dt);
             assert!(world.iter().all(|m| m.is_finite()));
         }

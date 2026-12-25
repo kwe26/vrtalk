@@ -6,14 +6,17 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0"
 base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 cpal = "0.18"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
 glam = "0.34"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart", "default-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart", "query", "default-tls"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [profile.dev]
 opt-level = 1

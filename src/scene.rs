@@ -4,6 +4,8 @@ use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scene {
+    /// The 3D room; drawn by `room`, with only a backdrop here.
+    Study,
     Sakura,
     Meadow,
     Beach,
@@ -11,11 +13,12 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [Scene; 4] = [Scene::Sakura, Scene::Meadow, Scene::Beach, Scene::Plain];
+    pub const ALL: [Scene; 5] = [Scene::Study, Scene::Sakura, Scene::Meadow, Scene::Beach, Scene::Plain];
 
     /// The tag the chat model uses to switch to this scene.
     pub fn tag(self) -> &'static str {
         match self {
+            Scene::Study => "study",
             Scene::Sakura => "sakura",
             Scene::Meadow => "meadow",
             Scene::Beach => "beach",
@@ -110,6 +113,9 @@ pub fn paint(p: &Painter, rect: Rect, feet: f32, time: f32, scene: Scene) {
         Scene::Plain => {
             p.rect_filled(rect, 0.0, Color32::WHITE);
             return;
+        }
+        Scene::Study => {
+            p.rect_filled(rect, 0.0, rgb(214, 206, 230));
         }
         Scene::Sakura => {
             gradient(p, rect, rect.top(), horizon, rgb(255, 222, 234), rgb(255, 246, 240));

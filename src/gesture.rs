@@ -48,8 +48,10 @@ pub struct Pose {
 /// (expression name, weight)
 pub type Face = &'static [(&'static str, f32)];
 
-pub const GESTURES: [&str; 11] = [
+pub const GESTURES: [&str; 23] = [
     "neutral", "happy", "shy", "pleading", "wave", "thinking", "excited", "surprised", "sad", "angry", "relaxed",
+    "laughing", "crying", "wink", "love", "embarrassed", "pout", "sleepy", "proud", "confused", "scared",
+    "determined", "curious",
 ];
 
 /// How long she holds a gesture before returning to rest.
@@ -68,6 +70,12 @@ const REST: Arm = arm(v(0.27, -0.95, 0.04), v(0.5, 0.0, -1.0), v(0.12, -1.0, 0.0
 /// Hands folded on the thighs.
 pub const LAP: Arm = arm(v(-0.2, -0.82, 0.42), v(0.8, 0.0, -0.6), v(-0.35, -0.6, 0.7), v(0.0, -0.8, -0.6), 0.2);
 
+/// Holding an open book.
+pub const BOOK: Arm = arm(v(-0.2, -0.56, 0.62), v(0.8, -0.6, -0.2), v(-0.4, 0.25, 0.85), v(-0.2, 0.9, -0.4), 0.3);
+
+/// A small explaining movement of the hand while she talks.
+pub const TALKING: Arm = arm(v(0.14, -0.5, 0.5), v(0.6, -0.5, -0.6), v(0.1, 0.2, 1.0), v(-0.3, 1.0, 0.0), 0.15);
+
 pub fn face(name: &str) -> Face {
     match name {
         "happy" => &[("happy", 0.9)],
@@ -80,6 +88,18 @@ pub fn face(name: &str) -> Face {
         "sad" => &[("sad", 0.85)],
         "angry" => &[("angry", 0.85)],
         "relaxed" => &[("relaxed", 0.8)],
+        "laughing" => &[("happy", 1.0), ("Fcl_EYE_Joy", 0.3), ("aa", 0.55)],
+        "crying" => &[("sad", 1.0), ("blink", 0.75), ("oh", 0.25)],
+        "wink" => &[("Fcl_EYE_Close_L", 1.0), ("Fcl_MTH_Joy", 0.6), ("Fcl_BRW_Fun", 0.6)],
+        "love" => &[("relaxed", 0.9), ("Fcl_MTH_Fun", 0.4)],
+        "embarrassed" => &[("Fcl_BRW_Sorrow", 0.8), ("Fcl_EYE_Spread", 0.5), ("Fcl_MTH_Small", 0.8), ("ih", 0.2)],
+        "pout" => &[("Fcl_BRW_Angry", 0.55), ("ou", 0.55), ("Fcl_EYE_Angry", 0.3)],
+        "sleepy" => &[("blink", 0.7), ("Fcl_BRW_Sorrow", 0.4), ("oh", 0.3)],
+        "proud" => &[("Fcl_EYE_Joy", 1.0), ("Fcl_MTH_Fun", 0.8), ("Fcl_BRW_Fun", 0.7)],
+        "confused" => &[("Fcl_BRW_Sorrow", 0.6), ("Fcl_EYE_Surprised", 0.3), ("Fcl_MTH_Small", 0.6)],
+        "scared" => &[("Fcl_EYE_Surprised", 0.9), ("Fcl_BRW_Sorrow", 1.0), ("ih", 0.35)],
+        "determined" => &[("Fcl_BRW_Angry", 0.7), ("Fcl_MTH_Up", 0.6)],
+        "curious" => &[("Fcl_BRW_Surprised", 0.6), ("Fcl_EYE_Surprised", 0.25), ("Fcl_MTH_Fun", 0.35)],
         _ => &[],
     }
 }
@@ -150,13 +170,90 @@ pub fn pose(name: &str, time: f32) -> Pose {
         "relaxed" => {
             p.head = v(0.0, 0.0, 0.11);
         }
+        "laughing" => {
+            // A hand to the mouth, the other on the tummy, shoulders shaking.
+            let shake = (time * 14.0).sin() * 0.015;
+            p.right = arm(v(-0.2, 0.0 + shake, 0.48), v(0.4, -1.0, 0.0), v(-0.8, 0.6, 0.0), v(0.0, 0.0, -1.0), 0.35);
+            p.left = arm(v(-0.35, -0.6, 0.4), v(1.0, -0.3, -0.3), v(-1.0, 0.0, 0.1), v(0.0, 0.0, -1.0), 0.1);
+            p.head = v(-0.1 + shake, 0.0, 0.08);
+            p.blush = 0.3;
+        }
+        "crying" => {
+            // Both fists wiping at the eyes.
+            let rub = (time * 8.0).sin() * 0.03;
+            both(&mut p, arm(v(-0.12 + rub, 0.15, 0.45), v(0.4, -1.0, 0.0), v(-0.2, 1.0, 0.0), v(0.0, 0.0, -1.0), 0.75));
+            p.head = v(0.26, 0.0, 0.04);
+            p.lean = 0.07;
+        }
+        "wink" => {
+            p.right = arm(v(0.12, 0.05, 0.42), v(0.6, -1.0, 0.0), v(0.1, 1.0, 0.0), v(0.0, 0.0, 1.0), 0.9);
+            p.right.index = 0.0;
+            p.head = v(0.0, -0.05, 0.17);
+        }
+        "love" => {
+            // Hands held over the heart.
+            both(&mut p, arm(v(-0.2, -0.3, 0.42), v(0.8, -0.7, 0.0), v(-0.8, 0.5, 0.0), v(0.0, 0.0, -1.0), 0.15));
+            p.head = v(0.03, 0.0, 0.17 + (time * 2.0).sin() * 0.03);
+            p.blush = 0.8;
+        }
+        "embarrassed" => {
+            // One hand behind the head.
+            p.right = arm(v(0.02, 0.38, -0.02), v(1.0, -0.1, 0.2), v(-0.9, 0.3, -0.2), v(0.0, 0.0, 1.0), 0.2);
+            p.head = v(0.12, 0.16, -0.1);
+            p.blush = 1.0;
+        }
+        "pout" => {
+            // Arms crossed, looking away.
+            p.left = arm(v(-0.5, -0.42, 0.42), v(1.0, -0.6, 0.0), v(-1.0, 0.1, 0.0), v(0.0, 0.0, -1.0), 0.3);
+            p.right = arm(v(-0.46, -0.52, 0.46), v(1.0, -0.6, 0.0), v(-1.0, 0.1, 0.0), v(0.0, 0.0, -1.0), 0.3);
+            p.head = v(-0.06, 0.34, -0.06);
+            p.blush = 0.45;
+        }
+        "sleepy" => {
+            // A yawn behind the hand.
+            p.right = arm(v(-0.22, 0.0, 0.46), v(0.4, -1.0, 0.0), v(-1.0, 0.35, 0.0), v(0.0, 0.0, -1.0), 0.15);
+            p.head = v(0.12, 0.0, 0.2 + (time * 1.2).sin() * 0.05);
+        }
+        "proud" => {
+            p.right = arm(v(-0.18, -0.35, 0.4), v(0.9, -0.6, 0.0), v(-0.9, 0.2, 0.0), v(0.0, 0.0, -1.0), 1.0);
+            p.left = arm(v(0.1, -0.66, 0.08), v(1.0, 0.1, -0.5), v(-0.7, -0.5, 0.2), v(-1.0, 0.0, 0.0), 1.0);
+            p.head = v(-0.17, 0.0, 0.0);
+            p.lean = -0.06;
+        }
+        "confused" => {
+            let scratch = (time * 9.0).sin() * 0.025;
+            p.right = arm(v(0.14, 0.34 + scratch, 0.16), v(1.0, -0.4, 0.0), v(-0.7, 0.7, 0.0), v(-0.3, -0.5, -0.8), 0.55);
+            p.head = v(0.0, 0.0, 0.24);
+        }
+        "scared" => {
+            let shiver = (time * 28.0).sin() * 0.008;
+            both(&mut p, arm(v(-0.08 + shiver, -0.1, 0.4), v(0.4, -1.0, 0.0), v(0.0, 1.0, 0.2), v(-0.3, 0.0, 1.0), 0.45));
+            p.head = v(0.1, shiver * 3.0, -0.05);
+            p.lean = -0.08;
+        }
+        "determined" => {
+            p.right = arm(v(0.12, -0.02, 0.45), v(0.7, -1.0, 0.0), v(0.0, 1.0, 0.0), v(-0.7, 0.0, -0.7), 1.0);
+            p.head = v(0.05, 0.0, 0.0);
+            p.lean = 0.04;
+        }
+        "curious" => {
+            // Leaning in, hands clasped behind.
+            both(&mut p, arm(v(-0.1, -0.85, -0.3), v(0.7, 0.0, -1.0), v(-0.5, -0.8, -0.2), v(0.0, 0.0, -1.0), 0.3));
+            p.head = v(-0.14, 0.0, 0.18);
+            p.lean = 0.2;
+        }
         _ => {}
     }
     p
 }
 
 /// Whole-body poses. Unlike moods these last until she changes them.
-pub const POSTURES: [&str; 7] = ["stand", "kneel", "bow", "jump", "spin", "dance", "cute"];
+pub const POSTURES: [&str; 9] = ["stand", "kneel", "bow", "jump", "spin", "dance", "cute", "sit", "read"];
+
+/// Postures that need the bed.
+pub fn seated(posture: &str) -> bool {
+    posture == "sit" || posture == "read"
+}
 
 /// Legs and torso. Leg directions are written like hand directions: `x` points away from the body.
 #[derive(Clone, Copy)]
@@ -210,6 +307,12 @@ pub fn posture(name: &str, time: f32) -> Body {
             b.kneeling = 1.0;
         }
         "bow" => b.lean = 0.75,
+        "sit" | "read" => {
+            // Knees together.
+            b.thigh = [v(-0.07, -0.08, 1.0); 2];
+            b.shin = [v(-0.01, -1.0, 0.04); 2];
+            b.lean = 0.02;
+        }
         "jump" => {
             let hop = (time * 6.0).sin().abs();
             b.lift = hop * 0.085;

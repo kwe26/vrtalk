@@ -90,8 +90,21 @@ impl Recorder {
         if samples.len() < self.rate as usize / 3 {
             bail!("that recording was too short");
         }
-        encode_wav(&resample(&samples, self.rate, STT_RATE), STT_RATE)
+        let mut samples = resample(&samples, self.rate, STT_RATE);
+        normalise(&mut samples)?;
+        encode_wav(&samples, STT_RATE)
     }
+}
+
+/// Brings a quiet microphone up to a usable level, and refuses a silent one.
+fn normalise(samples: &mut [f32]) -> Result<()> {
+    let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    if peak < 0.004 {
+        bail!("only silence was recorded; check which microphone Windows is using and that it is not muted");
+    }
+    let gain = (0.9 / peak).clamp(1.0, 12.0);
+    samples.iter_mut().for_each(|s| *s *= gain);
+    Ok(())
 }
 
 fn encode_wav(samples: &[f32], rate: u32) -> Result<Vec<u8>> {
@@ -103,6 +116,21 @@ fn encode_wav(samples: &[f32], rate: u32) -> Result<Vec<u8>> {
     }
     writer.finalize()?;
     Ok(bytes.into_inner())
+}
+
+/// The alarm sound: three soft double beeps, made here so that it works offline.
+pub fn chime() -> Result<Vec<u8>> {
+    let rate = 24_000u32;
+    let samples: Vec<f32> = (0..rate * 3)
+        .map(|i| {
+            let t = i as f32 / rate as f32;
+            let beat = t % 1.0;
+            let (start, pitch) = if beat < 0.22 { (0.0, 880.0) } else { (0.22, 1174.7) };
+            let fade = (1.0 - (beat - start) / 0.22).max(0.0) * ((beat - start) * 80.0).min(1.0);
+            (t * pitch * std::f32::consts::TAU).sin() * 0.35 * fade
+        })
+        .collect();
+    encode_wav(&samples, rate)
 }
 
 /// Mono samples and their sample rate.
@@ -172,6 +200,11 @@ impl Playback {
     pub fn finished(&self) -> bool {
         // Leave a short tail so the device can drain its buffer.
         self.position.load(Ordering::Relaxed) >= self.samples.len() + self.rate as usize / 5
+    }
+
+    /// How far through the sound it is, 0..1.
+    pub fn progress(&self) -> f32 {
+        (self.position.load(Ordering::Relaxed) as f32 / self.samples.len().max(1) as f32).min(1.0)
     }
 
     /// Loudness right now, used for lip sync.

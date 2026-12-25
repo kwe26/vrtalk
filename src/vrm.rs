@@ -11,6 +11,8 @@ pub struct Node {
     pub translation: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
+    /// Lower-case bone name.
+    pub name: String,
 }
 
 pub struct Morph {
@@ -230,7 +232,145 @@ impl Gltf<'_> {
     }
 }
 
+fn number(v: &Value, or: f64) -> f32 {
+    v.as_f64().unwrap_or(or) as f32
+}
+
+fn node_name(j: &Value, n: usize) -> String {
+    j["nodes"][n]["name"].as_str().unwrap_or("").to_lowercase()
+}
+
+/// Adds a chain unless it is a chest chain: only hair and clothing are simulated.
+fn add_spring(j: &Value, out: &mut Vec<Spring>, joints: Vec<SpringJoint>, colliders: Vec<usize>) {
+    let named = |x: &SpringJoint, word: &str| x.node < j["nodes"].as_array().map_or(0, Vec::len) && node_name(j, x.node).contains(word);
+    if joints.len() < 2 || joints.iter().any(|x| named(x, "bust")) {
+        return;
+    }
+    let near_legs = joints.iter().any(|x| named(x, "skirt") || named(x, "coat"));
+    out.push(Spring { joints, colliders, near_legs });
+}
+
+fn springs_v1(j: &Value, nodes: &[Node]) -> (Vec<Spring>, Vec<Collider>) {
+    let ext = &j["extensions"]["VRMC_springBone"];
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let colliders = list(&ext["colliders"])
+        .iter()
+        .map(|c| {
+            let capsule = c["shape"].get("capsule");
+            let shape = capsule.unwrap_or(&c["shape"]["sphere"]);
+            Collider {
+                node: idx(&c["node"]).filter(|&n| n < nodes.len()).unwrap_or(0),
+                offset: Vec3::from(floats(&shape["offset"], [0.0; 3])),
+                tail: capsule.map(|s| Vec3::from(floats(&s["tail"], [0.0; 3]))),
+                radius: number(&shape["radius"], 0.0),
+            }
+        })
+        .collect();
+    let mut springs = Vec::new();
+    for s in list(&ext["springs"]) {
+        let joints = list(&s["joints"])
+            .iter()
+            .filter_map(|joint| {
+                let direction = Vec3::from(floats(&joint["gravityDir"], [0.0, -1.0, 0.0]));
+                Some(SpringJoint {
+                    node: idx(&joint["node"]).filter(|&n| n < nodes.len())?,
+                    stiffness: number(&joint["stiffness"], 1.0),
+                    gravity: direction * number(&joint["gravityPower"], 0.0),
+                    drag: number(&joint["dragForce"], 0.5),
+                    radius: number(&joint["hitRadius"], 0.0),
+                })
+            })
+            .collect();
+        let used = list(&s["colliderGroups"])
+            .iter()
+            .filter_map(idx)
+            .flat_map(|g| list(&ext["colliderGroups"][g]["colliders"]))
+            .filter_map(|c| idx(&c))
+            .collect();
+        add_spring(j, &mut springs, joints, used);
+    }
+    (springs, colliders)
+}
+
+/// VRM 0.x lists the root of each swinging tree, and uses Unity's axes (z is flipped).
+fn springs_v0(j: &Value, nodes: &mut Vec<Node>) -> (Vec<Spring>, Vec<Collider>) {
+    let ext = &j["extensions"]["VRM"]["secondaryAnimation"];
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let vector = |v: &Value| Vec3::new(number(&v["x"], 0.0), number(&v["y"], 0.0), -number(&v["z"], 0.0));
+    let mut colliders = Vec::new();
+    let groups: Vec<Vec<usize>> = list(&ext["colliderGroups"])
+        .iter()
+        .map(|g| {
+            let node = idx(&g["node"]).filter(|&n| n < nodes.len()).unwrap_or(0);
+            list(&g["colliders"])
+                .iter()
+                .map(|c| {
+                    let radius = number(&c["radius"], 0.0);
+                    colliders.push(Collider { node, offset: vector(&c["offset"]), tail: None, radius });
+                    colliders.len() - 1
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut springs = Vec::new();
+    for group in list(&ext["boneGroups"]) {
+        let stiffness = number(&group["stiffiness"], 1.0);
+        let gravity = vector(&group["gravityDir"]) * number(&group["gravityPower"], 0.0);
+        let drag = number(&group["dragForce"], 0.5);
+        let radius = number(&group["hitRadius"], 0.0);
+        let used: Vec<usize> = list(&group["colliderGroups"])
+            .iter()
+            .filter_map(idx)
+            .flat_map(|g| groups.get(g).cloned().unwrap_or_default())
+            .collect();
+        let joint = |node| SpringJoint { node, stiffness, gravity, drag, radius };
+        // Each path down from a root is one chain; side branches start their own.
+        let mut starts: Vec<usize> = list(&group["bones"]).iter().filter_map(idx).filter(|&n| n < nodes.len()).collect();
+        let mut visited = vec![false; nodes.len() * 2];
+        while let Some(start) = starts.pop() {
+            let mut chain = Vec::new();
+            let mut at = start;
+            while !std::mem::replace(&mut visited[at], true) {
+                chain.push(joint(at));
+                let Some((&next, branches)) = nodes[at].children.split_first() else { break };
+                starts.extend(branches);
+                at = next;
+            }
+            // The last bone needs a tip to aim at: 7 cm further on, as UniVRM does.
+            if nodes[at].children.is_empty() {
+                let offset = nodes[at].translation.normalize_or(Vec3::NEG_Y) * 0.07;
+                let tip = nodes.len();
+                nodes.push(Node {
+                    parent: Some(at),
+                    children: Vec::new(),
+                    translation: offset,
+                    rotation: Quat::IDENTITY,
+                    scale: Vec3::ONE,
+                    name: String::new(),
+                });
+                nodes[at].children.push(tip);
+                chain.push(joint(tip));
+            }
+            add_spring(j, &mut springs, chain, used.clone());
+        }
+    }
+    (springs, colliders)
+}
+
 impl Model {
+    /// Where a node sits in the file's own rest pose.
+    pub fn rest_position(&self, node: usize) -> Vec3 {
+        let mut point = Vec3::ZERO;
+        let mut next = Some(node);
+        while let Some(n) = next {
+            let n = &self.nodes[n];
+            point = n.translation + n.rotation * (n.scale * point);
+            next = n.parent;
+        }
+        point
+    }
+
     pub fn parse(file: &[u8]) -> Result<Self> {
         if file.len() < 20 || &file[0..4] != b"glTF" {
             bail!("not a binary glTF / VRM file");
@@ -257,7 +397,8 @@ impl Model {
                     ),
                 };
                 let children = n["children"].as_array().into_iter().flatten().filter_map(idx).collect();
-                Node { parent: None, children, translation, rotation, scale }
+                let name = n["name"].as_str().unwrap_or("").to_lowercase();
+                Node { parent: None, children, translation, rotation, scale, name }
             })
             .collect();
         for p in 0..nodes.len() {
@@ -422,7 +563,11 @@ impl Model {
                 }
             }
             for group in v0["blendShapeMaster"]["blendShapeGroups"].as_array().into_iter().flatten() {
+                let name = group["name"].as_str().unwrap_or("").to_lowercase();
                 let preset = match group["presetName"].as_str().unwrap_or("") {
+                    "unknown" => name.as_str(),
+                    "blink_l" => "blinkLeft",
+                    "blink_r" => "blinkRight",
                     "a" => "aa",
                     "i" => "ih",
                     "u" => "ou",
@@ -452,56 +597,25 @@ impl Model {
         }
         bones.retain(|_, n| *n < nodes.len());
 
-        let spring_bone = &j["extensions"]["VRMC_springBone"];
-        let number = |v: &Value, or: f64| v.as_f64().unwrap_or(or) as f32;
-        let colliders: Vec<Collider> = spring_bone["colliders"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|c| {
-                let capsule = c["shape"].get("capsule");
-                let shape = capsule.unwrap_or(&c["shape"]["sphere"]);
-                Collider {
-                    node: idx(&c["node"]).filter(|&n| n < nodes.len()).unwrap_or(0),
-                    offset: Vec3::from(floats(&shape["offset"], [0.0; 3])),
-                    tail: capsule.map(|s| Vec3::from(floats(&s["tail"], [0.0; 3]))),
-                    radius: number(&shape["radius"], 0.0),
-                }
-            })
-            .collect();
-        let node_name = |n: usize| j["nodes"][n]["name"].as_str().unwrap_or("").to_lowercase();
-        let mut springs = Vec::new();
-        for s in spring_bone["springs"].as_array().into_iter().flatten() {
-            let joints: Vec<SpringJoint> = s["joints"]
+        // Every raw face shape is also usable by name, for moods the standard presets lack.
+        for n in list("nodes") {
+            let Some(mesh) = idx(&n["mesh"]) else { continue };
+            let data = &j["meshes"][mesh];
+            let names = data["extras"]["targetNames"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|joint| {
-                    let gravity = Vec3::from(floats(&joint["gravityDir"], [0.0, -1.0, 0.0]));
-                    Some(SpringJoint {
-                        node: idx(&joint["node"]).filter(|&n| n < nodes.len())?,
-                        stiffness: number(&joint["stiffness"], 1.0),
-                        gravity: gravity * number(&joint["gravityPower"], 0.0),
-                        drag: number(&joint["dragForce"], 0.5),
-                        radius: number(&joint["hitRadius"], 0.0),
-                    })
-                })
-                .collect();
-            // Only hair and clothing are simulated; chest chains stay still.
-            if joints.len() < 2 || joints.iter().any(|x| node_name(x.node).contains("bust")) {
-                continue;
+                .or_else(|| data["primitives"][0]["extras"]["targetNames"].as_array());
+            for (target, shape) in names.into_iter().flatten().enumerate() {
+                if let Some(shape) = shape.as_str() {
+                    expressions.entry(shape.to_string()).or_insert_with(|| vec![Bind { mesh, target, weight: 1.0 }]);
+                }
             }
-            let near_legs = joints.iter().any(|x| {
-                let n = node_name(x.node);
-                n.contains("skirt") || n.contains("coat")
-            });
-            let groups = s["colliderGroups"].as_array().into_iter().flatten().filter_map(idx);
-            let used = groups
-                .flat_map(|g| spring_bone["colliderGroups"][g]["colliders"].as_array().into_iter().flatten())
-                .filter_map(idx)
-                .collect();
-            springs.push(Spring { joints, colliders: used, near_legs });
         }
+
+        let (springs, colliders) = if v1.is_object() {
+            springs_v1(j, &nodes)
+        } else {
+            springs_v0(j, &mut nodes)
+        };
         let mut below_spring = vec![false; nodes.len()];
         let mut pending: Vec<usize> = springs.iter().flat_map(|s| s.joints.iter().map(|x| x.node)).collect();
         while let Some(n) = pending.pop() {

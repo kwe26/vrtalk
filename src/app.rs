@@ -1,33 +1,42 @@
-//! The window: the avatar fills it, with a floating message bar at the bottom and a round button
-//! top right that opens the API key and settings card.
+//! The window: she and her surroundings fill it, with a floating message bar at the bottom and a
+//! round button top right that opens the API key and settings card. Only she moves herself, the
+//! room and the camera.
 
-use crate::audio::{MAX_RECORD_SECONDS, Playback, Recorder};
+use crate::audio::{MAX_RECORD_SECONDS, Playback, Recorder, chime};
 use crate::avatar::{Animator, Vertex};
 use crate::brain::{self, Brain, Event, Prompt, Request, Settings, Tagged};
-use crate::gesture::{GESTURES, HOLD_SECONDS, POSTURES};
-use crate::render::{Blush, Renderer};
-use crate::sarvam::{Language, Sarvam, VOICES};
+use crate::gesture::{GESTURES, HOLD_SECONDS, POSTURES, seated};
+use crate::render::{self, Blush, Lighting, Renderer};
+use crate::room::{self, Room};
+use crate::store::{self, Store};
+use chrono::{Local, Timelike};
+use crate::sarvam::{Language, Sarvam};
+use crate::chess;
 use crate::scene::{self, Scene};
+use crate::outfit::Outfit;
 use crate::vrm::Model;
-use crate::wardrobe::{COLORS, Wardrobe};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, vec2};
 use eframe::glow;
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use glam::camera::rh::proj::opengl as proj;
 use glam::camera::rh::view::look_at_mat4;
 use std::path::{Path, PathBuf};
 
-/// The one avatar, built into the program.
-const MODEL: &[u8] = include_bytes!("../ume.vrm");
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// How long a silence lasts before she starts a new topic herself.
 const IDLE_SECONDS: f32 = 90.0;
+/// After this long without the user she settles down on her bed.
+const BORED_SECONDS: f32 = 180.0;
 /// She stops after this many unanswered openers, so an unattended window costs nothing more.
 const MAX_UNANSWERED: u32 = 2;
 /// Speech bubbles fade away after this much quiet.
 const BUBBLE_SECONDS: f32 = 25.0;
+/// During chess the bottom of the window belongs to the chat, so nothing covers the board.
+const CHAT_STRIP: f32 = 150.0;
+/// How long the board stays in view after a move, before the camera turns to her.
+const LOOK_AFTER: f32 = 0.7;
 
 const ACCENT: Color32 = Color32::from_rgb(108, 92, 231);
 const INK: Color32 = Color32::from_rgb(32, 33, 40);
@@ -39,10 +48,16 @@ const DANGER: Color32 = Color32::from_rgb(214, 64, 69);
 pub struct Options {
     /// Save one frame to this PNG and quit (used to check rendering).
     pub snapshot: Option<PathBuf>,
-    pub outfit: Vec<String>,
+    pub outfit: Option<String>,
     pub zoom: Option<f32>,
     pub gesture: Option<String>,
     pub panel: bool,
+    /// Camera at her face.
+    pub close: bool,
+    /// Lamp off and curtains drawn.
+    pub dark: bool,
+    /// Moves to lay out on the chess board, e.g. "e2e4,e7e5"; a lone square picks that piece up.
+    pub chess: Option<String>,
     /// Sample speech bubbles for snapshots, alternating user and avatar.
     pub say: Vec<String>,
     pub posture: Option<String>,
@@ -58,6 +73,8 @@ struct Avatar {
     renderer: Arc<Mutex<Renderer>>,
     vertices: Arc<Mutex<Vec<Vec<Vertex>>>>,
     height: f32,
+    /// Mattress height that suits her legs, in the room's own metres.
+    seat: f32,
 }
 
 struct Line {
@@ -68,7 +85,9 @@ struct Line {
 pub struct App {
     gl: Arc<glow::Context>,
     avatar: Option<Avatar>,
-    wardrobe: Arc<Mutex<Wardrobe>>,
+    outfit: Outfit,
+    /// An outfit change waiting for the start of the next frame.
+    changing_into: Option<Outfit>,
     brain: Option<Brain>,
     key: String,
     show_key: bool,
@@ -76,7 +95,6 @@ pub struct App {
     chat: Vec<Line>,
     error: Option<String>,
     language: Language,
-    voice: &'static str,
     speak: bool,
     initiate: bool,
     busy: bool,
@@ -89,8 +107,37 @@ pub struct App {
     panel_open: bool,
     last_activity: Instant,
     unanswered: u32,
-    yaw: f32,
+    store: Arc<Mutex<Store>>,
+    room: Option<Arc<Room>>,
+    lamp: bool,
+    curtains_open: bool,
+    /// How far the curtains have slid, 0..1.
+    curtains: f32,
+    close_up: bool,
+    camera: Vec3,
     zoom: f32,
+    /// Emotions still to come in the current reply, and when the reply arrived.
+    cues: Vec<(f32, &'static str)>,
+    cue_since: Instant,
+    cue_seconds: f32,
+    alarm_sound: Option<Playback>,
+    alarm_checked: Instant,
+    /// Alarms she still has to mention.
+    to_announce: Vec<String>,
+    last_user: Instant,
+    bored: bool,
+    /// Only used by development snapshots.
+    yaw: f32,
+    forced_zoom: Option<f32>,
+    eye: Vec3,
+    chess: Option<chess::Game>,
+    games: u32,
+    /// The square a click would choose.
+    hover: Option<usize>,
+    /// Set by a chess move: the camera watches her face until she has answered.
+    watching: Option<Instant>,
+    /// What she is saying, held back until her voice has finished.
+    pending_text: Option<String>,
     started: Instant,
     last_frame: Instant,
     snapshot: Option<PathBuf>,
@@ -248,10 +295,17 @@ impl App {
         apply_style(&cc.egui_ctx);
         let gl = cc.gl.clone().expect("the glow renderer provides a GL context");
         let now = Instant::now();
+        // Snapshots are for development, and must not touch the real memory.
+        let store = match store::folder() {
+            Some(folder) if options.snapshot.is_none() => Store::open(folder.join("data.json")),
+            _ => Store::default(),
+        };
+        let room = Room::new(&gl);
         let mut app = App {
             gl,
             avatar: None,
-            wardrobe: Arc::default(),
+            outfit: options.outfit.as_deref().and_then(Outfit::from_tag).unwrap_or(Outfit::Coat),
+            changing_into: None,
             brain: None,
             key: std::env::var("SARVAM_API_KEY").unwrap_or_default(),
             show_key: false,
@@ -259,7 +313,6 @@ impl App {
             chat: Vec::new(),
             error: None,
             language: Language::English,
-            voice: VOICES[0],
             speak: true,
             initiate: true,
             busy: false,
@@ -271,40 +324,73 @@ impl App {
             scene: Scene::ALL
                 .into_iter()
                 .find(|s| options.scene.as_deref() == Some(s.tag()))
-                .unwrap_or(Scene::Sakura),
+                .unwrap_or(Scene::Study),
             panel_open: options.panel,
             last_activity: now,
             unanswered: 0,
+            store: Arc::new(Mutex::new(store)),
+            room: None,
+            lamp: !options.dark,
+            curtains_open: !options.dark,
+            curtains: if options.dark { 0.0 } else { 1.0 },
+            close_up: options.close,
+            camera: Vec3::new(0.0, 0.7, 0.0),
+            zoom: options.zoom.unwrap_or(0.74),
+            cues: Vec::new(),
+            cue_since: now,
+            cue_seconds: 1.0,
+            alarm_sound: None,
+            alarm_checked: now,
+            to_announce: Vec::new(),
+            last_user: now,
+            bored: false,
             yaw: options.yaw,
-            zoom: options.zoom.unwrap_or(0.82),
+            forced_zoom: options.zoom,
+            eye: Vec3::new(0.0, 0.9, 4.0),
+            chess: None,
+            games: 0,
+            hover: None,
+            watching: None,
+            pending_text: None,
             started: now,
             last_frame: now,
             snapshot: options.snapshot,
             frames: 0,
             capture_at: options.frames.max(2),
         };
+        match room {
+            Ok(room) => app.room = Some(Arc::new(room)),
+            Err(e) => app.error = Some(format!("Could not build the room: {e}")),
+        }
         app.load_model();
-        let mut wardrobe = app.wardrobe.lock().unwrap();
-        for change in &options.outfit {
-            if let Some((garment, what)) = change.split_once('=') {
-                let args = if what == "off" {
-                    serde_json::json!({"garment": garment, "action": "take_off"})
-                } else {
-                    serde_json::json!({"garment": garment, "action": "recolor", "color": what})
-                };
-                println!("{}", wardrobe.apply(&args.to_string()));
+        if let Some(moves) = &options.chess {
+            app.start_chess();
+            if let Some(game) = &mut app.chess {
+                for m in moves.split(',') {
+                    if !game.play(m) {
+                        let square = m.as_bytes();
+                        if square.len() == 2 {
+                            game.selected = Some((square[1] - b'1') as usize * 8 + (square[0] - b'a') as usize);
+                        }
+                    }
+                }
             }
         }
-        if app.snapshot.is_some() {
-            println!("{}", wardrobe.describe());
-        }
-        drop(wardrobe);
+        // Starting a game resets the camera; a snapshot may still ask for her face.
+        app.close_up = options.close;
         if let Some(name) = &options.gesture {
             app.set_mood(GESTURES.iter().copied().find(|g| g == name).unwrap_or("neutral"));
         }
-        // Without a key there is nothing to do but add one.
+        // Connect straight away with the saved key; without one there is nothing to do but add it.
         if app.snapshot.is_none() {
-            app.panel_open = true;
+            if app.key.is_empty() {
+                app.key = store::key::load().unwrap_or_default();
+            }
+            if app.key.is_empty() {
+                app.panel_open = true;
+            } else {
+                app.connect(&cc.egui_ctx);
+            }
         }
         if let Some(name) = &options.posture {
             app.posture = POSTURES.iter().copied().find(|p| p == name).unwrap_or("stand");
@@ -315,30 +401,46 @@ impl App {
         app
     }
 
+    /// Loads the current outfit's model in place of the one shown.
     fn load_model(&mut self) {
-        let loaded = Model::parse(MODEL).map_err(|e| format!("{e:#}")).and_then(|model| {
+        let loaded = self.outfit.load().map_err(|e| format!("{e:#}")).and_then(|mut model| {
             let renderer = Renderer::new(&self.gl, &model)?;
+            // The textures live on the graphics card now.
+            model.images = Vec::new();
             Ok((model, renderer))
         });
         match loaded {
             Ok((model, renderer)) => {
+                if let Some(old) = self.avatar.take() {
+                    old.renderer.lock().unwrap().destroy(&self.gl);
+                }
                 let height = model
                     .primitives
                     .iter()
                     .flat_map(|p| p.positions.iter().map(|v| v.y))
                     .fold(0.5, f32::max);
-                *self.wardrobe.lock().unwrap() = Wardrobe::from_model(&model);
+                let s = height / 1.6;
+                let knee = model.bones.get("leftLowerLeg").map_or(0.45 * s, |&n| model.rest_position(n).y);
+                let mut animator = Animator::new(&model);
+                if seated(self.posture) && self.scene == Scene::Study {
+                    animator.place_at(room::SIT_SPOT * s);
+                }
                 self.avatar = Some(Avatar {
-                    animator: Animator::new(&model),
+                    seat: knee / s - 0.055,
+                    animator,
                     renderer: Arc::new(Mutex::new(renderer)),
                     vertices: Arc::default(),
                     height,
                     model,
                 });
-                self.error = None;
             }
-            Err(e) => self.error = Some(format!("Could not load the model: {e}")),
+            Err(e) => self.error = Some(format!("Could not load the outfit: {e}")),
         }
+    }
+
+    /// The switch waits for the next frame: this one may already hold a draw of the old model.
+    fn wear(&mut self, outfit: Outfit) {
+        self.changing_into = Some(outfit);
     }
 
     fn name(&self) -> String {
@@ -356,24 +458,93 @@ impl App {
     fn connect(&mut self, ctx: &egui::Context) {
         match Sarvam::new(&self.key) {
             Ok(api) => {
-                self.brain = Some(brain::spawn(api, self.name(), self.wardrobe.clone(), ctx.clone()));
+                self.brain = Some(brain::spawn(api, self.name(), self.store.clone(), ctx.clone()));
                 self.panel_open = false;
                 self.error = None;
                 self.busy = false;
-                self.request(Prompt::Initiate("the app just opened; greet the user and start a conversation"));
+                self.initiate_with("the app just opened; greet the user warmly, using what you remember of them");
             }
             Err(e) => self.error = Some(e.message),
         }
     }
 
     fn request(&mut self, prompt: Prompt) {
-        let settings = Settings { language: self.language, voice: self.voice, speak: self.speak, posture: self.posture, scene: self.scene };
+        let settings = Settings {
+            language: self.language,
+            speak: self.speak,
+            posture: self.posture,
+            scene: self.scene,
+            outfit: self.outfit,
+            lamp: self.lamp,
+            curtains_open: self.curtains_open,
+            close_up: self.close_up,
+            chess: self.chess.as_ref().map(|g| g.result.map_or_else(|| g.turn().description, |r| format!("It is over: {r}."))),
+        };
+        self.reveal();
         if let Some(brain) = &self.brain {
             if brain.requests.send(Request { prompt, settings }).is_ok() {
                 self.busy = true;
                 self.playback = None;
                 self.last_activity = Instant::now();
             }
+        }
+    }
+
+    fn initiate_with(&mut self, why: &str) {
+        self.request(Prompt::Initiate(why.to_string()));
+    }
+
+    /// The user did something: she is no longer alone.
+    fn attended(&mut self) {
+        self.unanswered = 0;
+        self.last_user = Instant::now();
+        self.bored = false;
+    }
+
+    /// Puts her words on screen.
+    fn reveal(&mut self) {
+        if let Some(text) = self.pending_text.take() {
+            self.chat.push(Line { mine: false, text });
+        }
+    }
+
+    fn start_chess(&mut self) {
+        if self.chess.as_ref().is_some_and(|g| g.result.is_none()) {
+            return;
+        }
+        self.games += 1;
+        self.chess = Some(chess::Game::new(self.games));
+        // She gets up and stands behind the table.
+        (self.scene, self.posture, self.close_up) = (Scene::Study, "stand", false);
+    }
+
+    fn her_turn(&mut self) {
+        let Some(game) = self.chess.as_ref().filter(|g| !g.position.white_to_move && g.result.is_none()) else { return };
+        let turn = game.turn();
+        if self.brain.is_none() {
+            self.error = Some("Add your API key so that she can make her move.".into());
+            return;
+        }
+        self.set_mood("thinking");
+        self.request(Prompt::Chess(turn));
+    }
+
+    /// The user touched a square.
+    fn chess_click(&mut self, square: usize) {
+        self.attended();
+        let Some(game) = &mut self.chess else { return };
+        // While she is still busy a piece may be picked up, but not yet moved.
+        if self.busy && game.selected.is_some_and(|from| game.targets(from).contains(&square)) {
+            return;
+        }
+        if game.click(square).is_none() {
+            return;
+        }
+        self.error = None;
+        self.watching = Some(Instant::now());
+        match game.result {
+            Some(result) => self.initiate_with(&format!("the chess game just ended: {result}; react to it")),
+            None => self.her_turn(),
         }
     }
 
@@ -384,7 +555,8 @@ impl App {
         }
         self.draft.clear();
         self.error = None;
-        self.unanswered = 0;
+        self.attended();
+        self.reveal();
         self.chat.push(Line { mine: true, text: text.clone() });
         self.request(Prompt::Text(text));
     }
@@ -392,7 +564,7 @@ impl App {
     fn toggle_recording(&mut self) {
         match self.recorder.take() {
             Some(recorder) => {
-                self.unanswered = 0;
+                self.attended();
                 match recorder.finish() {
                     Ok(wav) => self.request(Prompt::Voice(wav)),
                     Err(e) => self.error = Some(format!("Microphone: {e:#}")),
@@ -401,6 +573,7 @@ impl App {
             None => {
                 // Stop her talking so the microphone does not pick her up.
                 self.playback = None;
+                self.reveal();
                 match Recorder::start() {
                     Ok(r) => {
                         self.recorder = Some(r);
@@ -418,11 +591,38 @@ impl App {
         for event in events {
             match event {
                 Event::Heard(text) => self.chat.push(Line { mine: true, text }),
-                Event::Reply(Tagged { mood, posture, scene, text }) => {
-                    self.posture = posture.unwrap_or(self.posture);
-                    self.scene = scene.unwrap_or(self.scene);
+                Event::ChessMove { game, uci } => {
+                    // An answer for a game since put away is ignored.
+                    if let Some(g) = self.chess.as_mut().filter(|g| g.id == game) {
+                        g.play(&uci);
+                        self.error = None;
+                    }
+                }
+                Event::Reply(Tagged { mood, posture, scene, outfit, lamp, curtains_open, close_up, chess, cues, text }) => {
+                    if let Some(outfit) = outfit {
+                        self.wear(outfit);
+                    }
+                    self.move_to(posture, scene);
+                    self.lamp = lamp.unwrap_or(self.lamp);
+                    self.curtains_open = curtains_open.unwrap_or(self.curtains_open);
+                    self.close_up = close_up.unwrap_or(self.close_up);
+                    match chess {
+                        Some(true) => self.start_chess(),
+                        Some(false) => self.chess = None,
+                        None => {}
+                    }
                     self.set_mood(mood.unwrap_or("neutral"));
-                    self.chat.push(Line { mine: false, text });
+                    self.cues = cues;
+                    self.cue_since = Instant::now();
+                    // Without a voice, pace the later emotions at reading speed.
+                    self.cue_seconds = (text.chars().count() as f32 / 14.0).max(1.0);
+                    self.reveal();
+                    // With a voice, the words appear only once she has said them.
+                    if self.speak {
+                        self.pending_text = Some(text);
+                    } else {
+                        self.chat.push(Line { mine: false, text });
+                    }
                 }
                 Event::Audio(wav) => {
                     // Never talk over the user while the microphone is open.
@@ -436,6 +636,7 @@ impl App {
                 Event::Error(e) => {
                     self.error = Some(e.message);
                     if e.auth {
+                        store::key::delete();
                         self.panel_open = true;
                         self.brain = None;
                         self.busy = false;
@@ -449,7 +650,86 @@ impl App {
         }
     }
 
+    /// Her choice of posture and scenery. Sitting needs the bed, so it brings the study with it.
+    fn move_to(&mut self, posture: Option<&'static str>, scene: Option<Scene>) {
+        self.posture = posture.unwrap_or(self.posture);
+        self.scene = scene.unwrap_or(self.scene);
+        // At the chess table she stays on her feet, in the study.
+        if self.chess.is_some() {
+            (self.posture, self.scene) = ("stand", Scene::Study);
+            return;
+        }
+        if seated(self.posture) && self.scene != Scene::Study {
+            if posture.is_some_and(seated) {
+                self.scene = Scene::Study;
+            } else {
+                self.posture = "stand";
+            }
+        }
+    }
+
+    fn ring_alarms(&mut self) {
+        if self.alarm_checked.elapsed().as_secs_f32() < 1.0 || self.recorder.is_some() {
+            return;
+        }
+        self.alarm_checked = Instant::now();
+        let due = self.store.lock().unwrap().take_due(Local::now().timestamp());
+        for alarm in due {
+            self.chat.push(Line { mine: false, text: format!("Alarm ({}): {}", alarm.when(), alarm.label) });
+            self.last_activity = Instant::now();
+            self.set_mood("excited");
+            self.close_up = true;
+            match chime().and_then(|wav| Playback::start(&wav)) {
+                Ok(p) => {
+                    self.playback = None;
+                    self.alarm_sound = Some(p);
+                }
+                Err(e) => self.error = Some(format!("Speaker: {e:#}")),
+            }
+            self.to_announce.push(alarm.label);
+        }
+    }
+
     fn tick(&mut self) {
+        self.ring_alarms();
+        // She has answered: back to the board.
+        let answered = !self.busy && self.playback.is_none();
+        if self.watching.is_some_and(|at| self.chess.is_none() || (answered && at.elapsed().as_secs_f32() > LOOK_AFTER)) {
+            self.watching = None;
+        }
+        // Nothing more on the way and nothing playing: she has finished, or there is no voice.
+        if !self.busy && self.playback.is_none() {
+            self.reveal();
+        }
+        if self.alarm_sound.as_ref().is_some_and(Playback::finished) {
+            self.alarm_sound = None;
+        }
+        if !self.to_announce.is_empty() && self.alarm_sound.is_none() && !self.busy && self.brain.is_some() && self.recorder.is_none() {
+            let labels = std::mem::take(&mut self.to_announce).join(", ");
+            self.initiate_with(&format!("the alarm '{labels}' just went off; tell the user now"));
+        }
+
+        // Later emotions in a reply arrive as she gets to them.
+        let progress = match &self.playback {
+            Some(p) => p.progress(),
+            None if self.busy && self.speak => 0.0,
+            None => self.cue_since.elapsed().as_secs_f32() / self.cue_seconds,
+        };
+        while self.cues.first().is_some_and(|c| progress >= c.0) {
+            let (_, mood) = self.cues.remove(0);
+            self.set_mood(mood);
+        }
+
+        // Left alone for a few minutes, she goes to sit on her bed. This costs no requests.
+        let idle = !self.busy && self.playback.is_none() && self.recorder.is_none() && self.draft.is_empty();
+        if !self.bored && idle && self.chess.is_none() && self.snapshot.is_none() && self.last_user.elapsed().as_secs_f32() > BORED_SECONDS {
+            self.bored = true;
+            let pastime = if Local::now().second() % 2 == 0 { "read" } else { "sit" };
+            self.move_to(Some(pastime), Some(Scene::Study));
+            self.close_up = false;
+            self.set_mood("sleepy");
+        }
+
         if self.playback.as_ref().is_some_and(Playback::finished) {
             self.playback = None;
             self.last_activity = Instant::now();
@@ -457,7 +737,10 @@ impl App {
         if self.recorder.as_ref().is_some_and(|r| r.started.elapsed().as_secs_f32() >= MAX_RECORD_SECONDS) {
             self.toggle_recording();
         }
-        if self.playback.is_none() && self.mood_at.elapsed().as_secs_f32() > HOLD_SECONDS && self.snapshot.is_none() {
+        if self.playback.is_none() && self.mood_at.elapsed().as_secs_f32() > HOLD_SECONDS && self.snapshot.is_none()
+            // A long think at the chess board keeps its expression.
+            && !(self.busy && self.chess.is_some())
+        {
             self.mood = "neutral";
         }
         // A twirl is over quickly; afterwards she is simply standing again.
@@ -468,24 +751,21 @@ impl App {
         if self.initiate
             && self.brain.is_some()
             && quiet
+            && self.chess.is_none()
             && self.unanswered < MAX_UNANSWERED
             && self.last_activity.elapsed().as_secs_f32() > IDLE_SECONDS
         {
             self.unanswered += 1;
-            self.request(Prompt::Initiate(
-                "the user has been quiet for a while; gently start a new topic or ask them something",
-            ));
+            self.initiate_with("the user has been quiet for a while; gently start a new topic, or say what you are doing");
         }
     }
 
     fn draw_avatar(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::drag());
-        if response.dragged() {
-            self.yaw += response.drag_delta().x * 0.01;
-        }
-        if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            self.zoom = (self.zoom * (1.0 + scroll * 0.002)).clamp(0.6, 4.0);
+        // Only the chess board reacts to the mouse.
+        let sense = if self.chess.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+        let (mut rect, response) = ui.allocate_exact_size(ui.available_size(), sense);
+        if self.chess.is_some() {
+            rect.max.y -= CHAT_STRIP;
         }
         let now = Instant::now();
         // Snapshots step in big strides so the pose has settled by the captured frame.
@@ -493,45 +773,200 @@ impl App {
         self.last_frame = now;
         let time = now.duration_since(self.started).as_secs_f32();
         let voice = self.playback.as_ref().map_or(0.0, Playback::level);
+        self.curtains += ((if self.curtains_open { 1.0 } else { 0.0 }) - self.curtains) * (dt * 2.5).min(1.0);
+        let study = self.scene == Scene::Study;
+        let listening = self.recorder.is_some();
+        let speaking = self.playback.is_some();
+        let playing = self.chess.is_some();
+        // At the table the camera is on her face after a move, or when she brings it closer.
+        let on_face = playing && (self.close_up || self.watching.is_some_and(|at| at.elapsed().as_secs_f32() > LOOK_AFTER));
         let Some(avatar) = &mut self.avatar else { return };
 
-        avatar.animator.update(time, dt, self.mood, self.posture, voice);
+        let h = avatar.height;
+        let s = h / 1.6;
+        let spot = if study && seated(self.posture) { room::SIT_SPOT * s } else { Vec3::ZERO };
+        if study {
+            avatar.animator.go_to(spot);
+        } else {
+            avatar.animator.place_at(spot);
+        }
+        avatar.animator.update(time, dt, self.mood, self.posture, voice, listening || speaking);
         let world = avatar.animator.pose(&avatar.model, time, dt);
         avatar.animator.skin(&avatar.model, &world, &mut avatar.vertices.lock().unwrap());
+        let bone = |name: &str| avatar.model.bones.get(name).map(|&n| world[n]);
 
         // Cheek positions follow the head.
         let mut blush = Blush { amount: avatar.animator.blush(), ..Blush::default() };
-        if let Some(&head) = avatar.model.bones.get("head") {
-            let s = avatar.height / 1.6;
+        let mut face = Vec3::new(0.0, h * 0.86, 0.0);
+        if let Some(head) = bone("head") {
             let forward = if avatar.model.faces_back { -0.07 } else { 0.07 };
             for (cheek, x) in blush.cheeks.iter_mut().zip([-0.043, 0.043]) {
-                *cheek = world[head].transform_point3(Vec3::new(x * s, 0.035 * s, forward * s)).into();
+                *cheek = head.transform_point3(Vec3::new(x * s, 0.035 * s, forward * s)).into();
             }
+            face = head.transform_point3(Vec3::ZERO) + Vec3::Y * 0.01 * s;
         }
 
-        // By default the whole body floats above the message bar; zooming in moves up to the face.
-        let h = avatar.height;
+        // The camera glides between her whole figure and her face, as she chooses.
+        let place = avatar.animator.place;
+        let (target, zoom) = if self.close_up || on_face {
+            (face, if playing { 2.3 } else { 2.1 })
+        } else {
+            let middle = if seated(self.posture) && study { 0.41 } else { 0.44 };
+            (Vec3::new(place.x * 0.6, h * middle, place.z * 0.6), if study { 0.74 } else { 0.82 })
+        };
+        let ease = if self.snapshot.is_some() { 0.5 } else { (dt * 2.5).min(1.0) };
+        self.zoom += (self.forced_zoom.unwrap_or(zoom) - self.zoom) * ease;
         let fov = 30f32.to_radians();
-        let focus = h * (0.44 + 0.42 * ((self.zoom - 0.82) / 1.9).clamp(0.0, 1.0));
-        let distance = h * 0.56 / (fov * 0.5).tan() / self.zoom;
-        let target = Vec3::new(0.0, focus, 0.0);
-        let eye = target + Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos()) * distance;
+        let (target, eye) = if playing && !on_face {
+            // Looking down over the table, with her face and the whole board in view.
+            let (target, eye) = chess::camera();
+            (target * s, eye * s)
+        } else {
+            let distance = h * 0.56 / (fov * 0.5).tan() / self.zoom;
+            // In the study she is seen from a little above, which shows the depth of the room.
+            let raise = if study && !self.close_up && !on_face { 0.13 } else { 0.0 };
+            (target, target + Vec3::new(self.yaw.sin(), raise, self.yaw.cos()).normalize() * distance)
+        };
+        self.camera = self.camera.lerp(target, ease);
+        self.eye = self.eye.lerp(eye, ease);
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
-        let view_proj = proj::perspective(fov, aspect, 0.05, 50.0) * look_at_mat4(eye, target, Vec3::Y);
+        let view_proj = proj::perspective(fov, aspect, 0.05, 50.0) * look_at_mat4(self.eye, self.camera, Vec3::Y);
+        let room_view = view_proj * Mat4::from_scale(Vec3::splat(s));
+
+        // Which square the pointer means, both to mark it and to act on a click.
+        let mut clicked = None;
+        self.hover = None;
+        if on_face {
+            // The board is out of view; a click brings it back.
+            if response.clicked() {
+                (self.watching, self.close_up) = (None, false);
+            }
+        } else if let (Some(game), Some(at)) = (&self.chess, response.hover_pos().filter(|p| rect.contains(*p))) {
+            let screen = |p: Vec3| {
+                let n = room_view.project_point3(p);
+                glam::vec2(rect.center().x + n.x * rect.width() * 0.5, rect.center().y - n.y * rect.height() * 0.5)
+            };
+            let size = screen(chess::square_centre(27)).distance(screen(chess::square_centre(28)));
+            self.hover = game.pick(glam::vec2(at.x, at.y), screen, size);
+            if self.hover.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                clicked = self.hover.filter(|_| response.clicked());
+            } else if response.clicked() {
+                // A click on nothing puts the piece down.
+                clicked = Some(game.selected.unwrap_or(0));
+            }
+        }
 
         // Put the scenery's ground where her feet are on screen.
         let floor = view_proj.project_point3(Vec3::ZERO);
         let feet = rect.center().y - floor.y * rect.height() * 0.5;
         scene::paint(ui.painter(), rect, feet, time, self.scene);
 
+        let book = match (bone("leftHand"), bone("rightHand")) {
+            (Some(l), Some(r)) if study && self.posture == "read" && place.distance(spot) < 0.03 => {
+                let yaw = avatar.animator.heading();
+                let ahead = Vec3::new(yaw.sin(), 0.0, yaw.cos()) * 0.07;
+                Some(((l.w_axis.truncate() + r.w_axis.truncate()) * 0.5 / s + ahead + Vec3::Y * 0.07, yaw))
+            }
+            _ => None,
+        };
+        let clock = Local::now();
+        let state = room::State {
+            lamp: self.lamp,
+            curtains: self.curtains,
+            feet: place / s,
+            hour: clock.hour() as f32 + clock.minute() as f32 / 60.0,
+            seat: avatar.seat,
+            book,
+            chess: self.chess.as_ref().map(|g| {
+                let last = g.moves.last().map_or([None; 2], |m| {
+                    let square = |b: &[u8]| Some((b[1] - b'1') as usize * 8 + (b[0] - b'a') as usize);
+                    [square(&m.as_bytes()[0..2]), square(&m.as_bytes()[2..4])]
+                });
+                room::Set {
+                    squares: g.position.squares,
+                    selected: g.selected,
+                    hover: self.hover,
+                    targets: g.selected.map_or_else(Vec::new, |from| g.targets(from)),
+                    last,
+                    check: g.position.in_check().then(|| g.position.king(g.position.white_to_move)).flatten(),
+                }
+            }),
+        };
+        // Her key light comes from the viewer's side and a little above, so her face is never
+        // in its own shadow; in the study the lamp also edges her hair and shoulder.
+        let lighting = if study {
+            let towards_viewer = (self.eye - self.camera).normalize();
+            let lamp = (room::LAMP * s - face).normalize();
+            Lighting {
+                tint: state.light().into(),
+                key: (towards_viewer + Vec3::new(-0.3, 0.45, 0.0)).normalize(),
+                eye: self.eye,
+                rim: if self.lamp { Vec3::new(0.3, 0.19, 0.09) } else { Vec3::new(0.05, 0.07, 0.14) },
+                rim_from: lamp,
+            }
+        } else {
+            Lighting::daylight()
+        };
+
+        let room = self.room.clone().filter(|_| study);
         let renderer = avatar.renderer.clone();
         let vertices = avatar.vertices.clone();
-        let looks = self.wardrobe.lock().unwrap().looks();
         let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
             // egui has already set the viewport and scissor to `rect`.
-            renderer.lock().unwrap().draw(painter.gl(), view_proj, &vertices.lock().unwrap(), &looks, blush);
+            let gl = painter.gl();
+            render::clear_depth(gl);
+            if let Some(room) = &room {
+                room.draw(gl, room_view, &state);
+            }
+            renderer.lock().unwrap().draw(gl, view_proj, &vertices.lock().unwrap(), blush, &lighting);
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(callback) });
+        if let Some(square) = clicked {
+            self.chess_click(square);
+        }
+    }
+
+    /// Whose turn it is, and the buttons for the game, top left.
+    fn chess_bar(&mut self, ctx: &egui::Context) {
+        let Some(game) = &self.chess else { return };
+        let (over, hers) = (game.result.is_some(), !game.position.white_to_move);
+        let status = match game.result {
+            Some(result) => result,
+            None if hers && self.busy => "She is thinking…",
+            None if hers => "Her turn",
+            None if self.busy => "Your turn, one moment…",
+            None if game.position.in_check() => "Check! Your turn",
+            None => "Your turn (white)",
+        };
+        let waiting = hers && !over && !self.busy;
+        let (mut again, mut ask, mut stop) = (false, false, false);
+        egui::Area::new(egui::Id::unique("chessbar"))
+            .anchor(Align2::LEFT_TOP, vec2(14.0, 14.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                card(18).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(status).strong());
+                        if waiting {
+                            ask = chip(ui, true, "Ask her to move");
+                        }
+                        if over {
+                            again = chip(ui, true, "New game");
+                        }
+                        stop = chip(ui, false, "End");
+                    });
+                });
+            });
+        if again {
+            self.start_chess();
+        }
+        if ask {
+            self.her_turn();
+        }
+        if stop {
+            self.chess = None;
+        }
     }
 
     fn toggle_button(&mut self, ctx: &egui::Context) {
@@ -584,6 +1019,7 @@ impl App {
                         self.busy = false;
                         self.playback = None;
                         self.key.clear();
+                        store::key::delete();
                     }
                 });
             });
@@ -603,10 +1039,13 @@ impl App {
             let clicked = ui.add_enabled(ready, button).clicked();
             let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ready && (clicked || enter) {
+                if !store::key::save(&self.key) {
+                    eprintln!("the API key could not be saved");
+                }
                 self.connect(ui.ctx());
             }
             ui.label(
-                RichText::new("Kept in memory only and sent only to api.sarvam.ai. Get one at dashboard.sarvam.ai.")
+                RichText::new("Saved on this PC, encrypted for your Windows account, and sent only to api.sarvam.ai. Get one at dashboard.sarvam.ai.")
                     .size(11.0)
                     .color(MUTED),
             );
@@ -618,25 +1057,39 @@ impl App {
                 if chip(ui, self.language == l, l.label()) && self.language != l {
                     self.language = l;
                     if self.brain.is_some() && !self.busy {
-                        self.request(Prompt::Initiate(
+                        self.initiate_with(
                             "the user just switched language; say one short line in the new language",
-                        ));
+                        );
                     }
                 }
             }
         });
 
-        heading(ui, "VOICE");
-        egui::ComboBox::from_id_salt("voice").selected_text(self.voice).width(ui.available_width()).show_ui(ui, |ui| {
-            for v in VOICES {
-                ui.selectable_value(&mut self.voice, v, v);
-            }
-        });
+        heading(ui, "VOICE: RITU");
         switch(ui, &mut self.speak, "Speak replies");
         switch(ui, &mut self.initiate, "Let her start chats");
 
-        heading(ui, "WARDROBE");
-        self.wardrobe_rows(ui);
+        heading(ui, "OUTFIT");
+        ui.horizontal_wrapped(|ui| {
+            for o in Outfit::ALL {
+                if chip(ui, self.changing_into.unwrap_or(self.outfit) == o, o.label()) {
+                    self.wear(o);
+                }
+            }
+        });
+
+        heading(ui, "CHESS");
+        let on = self.chess.is_some();
+        if chip(ui, on, if on { "Put the board away" } else { "Play chess" }) {
+            if on {
+                self.chess = None;
+            } else {
+                self.start_chess();
+                self.panel_open = false;
+            }
+        }
+
+        self.memory_rows(ui);
 
         if !self.chat.is_empty() {
             heading(ui, "HISTORY");
@@ -649,44 +1102,63 @@ impl App {
                 }
             });
         }
-
     }
 
-    fn wardrobe_rows(&mut self, ui: &mut egui::Ui) {
-        let mut wardrobe = self.wardrobe.lock().unwrap();
-        if wardrobe.garments.is_empty() {
-            ui.label("This model has no separate clothes.");
-        }
-        for g in &mut wardrobe.garments {
+    /// Her notes, alarms and remembered facts, each of which the user may delete.
+    fn memory_rows(&mut self, ui: &mut egui::Ui) {
+        fn row(ui: &mut egui::Ui, text: &str) -> bool {
             ui.horizontal(|ui| {
-                let label = format!("{} · {}", g.id, g.area);
-                ui.add_enabled(g.removable, egui::Checkbox::new(&mut g.worn, label))
-                    .on_disabled_hover_text("Main garments always stay on");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let current = g.color.as_ref().map_or_else(|| "original".to_string(), |c| c.0.clone());
-                    ui.menu_button(current, |ui| {
-                        if ui.button("original").clicked() {
-                            g.color = None;
-                            ui.close();
-                        }
-                        for (name, [r, gr, b]) in COLORS {
-                            ui.horizontal(|ui| {
-                                let (dot, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
-                                ui.painter().circle(
-                                    dot.center(),
-                                    6.0,
-                                    Color32::from_rgb(r, gr, b),
-                                    Stroke::new(1.0, EDGE),
-                                );
-                                if ui.button(name).clicked() {
-                                    g.color = crate::wardrobe::parse_color(name).map(|c| (name.to_string(), c));
-                                    ui.close();
-                                }
-                            });
-                        }
-                    });
-                });
-            });
+                let delete = round_button(ui, Icon::Close, 18.0, SOFT, MUTED, "Delete").clicked();
+                ui.add(egui::Label::new(text).wrap());
+                delete
+            })
+            .inner
+        }
+        let mut forget_all = false;
+        {
+            let mut store = self.store.lock().unwrap();
+            let mut changed = false;
+            if !store.data.alarms.is_empty() {
+                heading(ui, "ALARMS (ring while the app is open)");
+                let gone = store.data.alarms.iter().position(|a| row(ui, &format!("{}  {}", a.when(), a.label)));
+                if let Some(i) = gone {
+                    store.data.alarms.remove(i);
+                    changed = true;
+                }
+            }
+            if !store.data.notes.is_empty() {
+                heading(ui, "NOTES");
+                let gone = store.data.notes.iter().position(|n| row(ui, &n.text));
+                if let Some(i) = gone {
+                    store.data.notes.remove(i);
+                    changed = true;
+                }
+            }
+            heading(ui, "MEMORY");
+            if !store.data.facts.is_empty() {
+                let gone = store.data.facts.iter().position(|f| row(ui, f));
+                if let Some(i) = gone {
+                    store.data.facts.remove(i);
+                    changed = true;
+                }
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("Forget our conversations")).clicked() {
+                forget_all = true;
+            }
+            if changed {
+                store.save();
+            }
+        }
+        if forget_all {
+            self.chat.clear();
+            self.cues.clear();
+            if self.brain.is_some() {
+                // The chat thread holds the history, so it does the forgetting.
+                self.request(Prompt::Forget);
+            } else {
+                let mut store = self.store.lock().unwrap();
+                store.forget_conversations();
+            }
         }
     }
 
@@ -713,20 +1185,25 @@ impl App {
                 let quiet = self.last_activity.elapsed().as_secs_f32();
                 let talking = self.busy || self.playback.is_some();
                 let visibility = if talking { 1.0 } else { (BUBBLE_SECONDS - quiet).clamp(0.0, 1.0) };
+                // Over the chess board only her latest words are shown, and briefly.
+                let (shown, tallest) = if self.chess.is_some() { (1, CHAT_STRIP - 92.0) } else { (2, 150.0) };
+                let visibility = if self.chess.is_some() && !talking { (8.0 - quiet).clamp(0.0, 1.0) } else { visibility };
+                // The strip has room for one card: a problem takes the place of her words.
+                let visibility = if self.chess.is_some() && self.error.is_some() { 0.0 } else { visibility };
                 if visibility > 0.0 && !self.panel_open {
                     ui.scope(|ui| {
                         ui.set_opacity(visibility);
                         egui::ScrollArea::vertical()
                             .id_salt("bubbles")
-                            .max_height(150.0)
+                            .max_height(tallest)
                             .stick_to_bottom(true)
                             .show(ui, |ui| {
                                 ui.set_width(width);
-                                let from = self.chat.len().saturating_sub(2);
+                                let from = self.chat.len().saturating_sub(shown);
                                 for line in &self.chat[from..] {
                                     Self::bubble(ui, &line.text, line.mine, width);
                                 }
-                                if self.busy {
+                                if self.busy || self.pending_text.is_some() {
                                     Self::bubble(ui, "•••", false, width);
                                 }
                             });
@@ -806,6 +1283,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(outfit) = self.changing_into.take() {
+            if outfit != self.outfit {
+                self.outfit = outfit;
+                self.load_model();
+            }
+        }
         self.poll();
         self.tick();
 
@@ -814,6 +1297,7 @@ impl eframe::App for App {
             .show(ui, |ui| self.draw_avatar(ui));
         let ctx = ui.ctx().clone();
         self.floating_chat(&ctx);
+        self.chess_bar(&ctx);
         self.settings_card(&ctx);
         self.toggle_button(&ctx);
 

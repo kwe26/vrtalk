@@ -58,6 +58,8 @@ impl Springs {
         world: &mut [Mat4],
         legs: &[Capsule],
         dt: f32,
+        // A bone's own rest rotation, normally the model's; posing may drape some differently.
+        rest_of: impl Fn(usize) -> Quat,
         parent_of: impl Fn(usize, &[Mat4]) -> Mat4,
     ) {
         self.spare = (self.spare + dt).min(STEP * 8.0);
@@ -87,7 +89,7 @@ impl Springs {
                 let parent = parent_of(joint.node, world);
                 let parent_rotation = parent.to_scale_rotation_translation().1;
                 let head = parent.transform_point3(node.translation);
-                let styled = parent_rotation * node.rotation;
+                let styled = parent_rotation * rest_of(joint.node);
                 let offset = model.nodes[next.node].translation * node.scale;
                 let length = offset.length();
                 let axis = offset.normalize_or(Vec3::NEG_Y);

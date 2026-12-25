@@ -1,22 +1,32 @@
 //! Background thread that runs the conversation so the window never freezes.
 
 use crate::gesture::{GESTURES, POSTURES};
-use crate::sarvam::{ApiError, Language, Sarvam};
+use crate::sarvam::{ApiError, Language, Sarvam, Style};
+use crate::store::{self, Store};
+use chrono::Local;
 use crate::scene::Scene;
-use crate::wardrobe::Wardrobe;
+use crate::outfit::Outfit;
+use crate::chess;
+use crate::weather::{self, Services};
 use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Settings {
     pub language: Language,
-    pub voice: &'static str,
     pub speak: bool,
     /// How she is standing or sitting right now.
     pub posture: &'static str,
     /// The scenery currently behind her.
     pub scene: Scene,
+    pub outfit: Outfit,
+    pub lamp: bool,
+    pub curtains_open: bool,
+    /// The camera is near her face.
+    pub close_up: bool,
+    /// The game on the table, if one is being played.
+    pub chess: Option<String>,
 }
 
 pub enum Prompt {
@@ -25,7 +35,11 @@ pub enum Prompt {
     /// Something the user said (WAV).
     Voice(Vec<u8>),
     /// She starts talking on her own; the string tells her why.
-    Initiate(&'static str),
+    Initiate(String),
+    /// Clear the conversation memory.
+    Forget,
+    /// It is her turn at chess.
+    Chess(chess::Turn),
 }
 
 pub struct Request {
@@ -36,6 +50,8 @@ pub struct Request {
 pub enum Event {
     Heard(String),
     Reply(Tagged),
+    /// Her chess move.
+    ChessMove { game: u32, uci: String },
     Audio(Vec<u8>),
     Error(ApiError),
     Done,
@@ -47,6 +63,14 @@ pub struct Tagged {
     pub mood: Option<&'static str>,
     pub posture: Option<&'static str>,
     pub scene: Option<Scene>,
+    pub outfit: Option<Outfit>,
+    pub lamp: Option<bool>,
+    pub curtains_open: Option<bool>,
+    pub close_up: Option<bool>,
+    /// Get the chess set out, or put it away.
+    pub chess: Option<bool>,
+    /// Later changes of emotion: how far through the text (0..1) and which.
+    pub cues: Vec<(f32, &'static str)>,
     pub text: String,
 }
 
@@ -56,48 +80,128 @@ pub struct Brain {
 }
 
 const HISTORY_LIMIT: usize = 40;
+/// Past this many messages the older ones are summarised.
+const COMPACT_AT: usize = 24;
+/// Messages left word for word after summarising.
+const KEEP_RECENT: usize = 10;
+/// Past this many remembered facts they are merged.
+const FACTS_AT: usize = 30;
 
-/// Splits the leading "[shy][kneel][beach]" style tags off a reply.
+/// Takes the "[shy][sit][study]" style tags out of a reply. Emotion tags may also appear in the
+/// middle, to change her face as she gets there.
 pub fn split_tags(reply: &str) -> Tagged {
-    let mut text = reply.trim();
+    let mut rest = reply.trim();
     let mut out = Tagged::default();
-    while let Some((tag, rest)) = text.strip_prefix('[').and_then(|r| r.split_once(']')) {
-        if tag.len() > 16 {
-            break;
-        }
+    let mut text = String::new();
+    let mut cues: Vec<(usize, &'static str)> = Vec::new();
+    while let Some(open) = rest.find('[') {
+        text.push_str(&rest[..open]);
+        let inside = &rest[open + 1..];
+        let Some((tag, after)) = inside.split_once(']').filter(|(tag, _)| tag.len() <= 16) else {
+            text.push('[');
+            rest = inside;
+            continue;
+        };
         let tag = tag.trim().to_lowercase();
-        out.mood = out.mood.or_else(|| GESTURES.iter().copied().find(|g| *g == tag));
-        out.posture = out.posture.or_else(|| POSTURES.iter().copied().find(|p| *p == tag));
-        out.scene = out.scene.or_else(|| Scene::from_tag(&tag));
-        text = rest.trim_start();
+        let mood = GESTURES.iter().copied().find(|g| *g == tag);
+        let known = apply_tag(&mut out, &tag);
+        if let Some(mood) = mood {
+            if text.trim().is_empty() {
+                out.mood = out.mood.or(Some(mood));
+            } else {
+                cues.push((text.chars().count(), mood));
+            }
+        }
+        // Brackets that are not tags stay, unless they lead the reply.
+        if !known && mood.is_none() && !text.trim().is_empty() {
+            text.push_str(&rest[open..rest.len() - after.len()]);
+        }
+        rest = after;
+        if text.is_empty() || text.ends_with(' ') {
+            rest = rest.trim_start();
+        }
     }
-    out.text = text.to_string();
+    text.push_str(rest);
+    out.text = text.trim().to_string();
+    let length = out.text.chars().count().max(1) as f32;
+    out.cues = cues.into_iter().map(|(at, mood)| (at as f32 / length, mood)).collect();
     out
 }
 
-fn system_prompt(name: &str, language: Language, posture: &str, scene: Scene, wardrobe: &Wardrobe) -> String {
+/// Everything except emotions. The first tag of each kind wins.
+fn apply_tag(out: &mut Tagged, tag: &str) -> bool {
+    if let Some(p) = POSTURES.iter().copied().find(|p| *p == tag) {
+        out.posture = out.posture.or(Some(p));
+    } else if let Some(s) = Scene::from_tag(tag) {
+        out.scene = out.scene.or(Some(s));
+    } else if let Some(o) = Outfit::from_tag(tag) {
+        out.outfit = out.outfit.or(Some(o));
+    } else {
+        match tag {
+            "lamp-on" => out.lamp = Some(true),
+            "lamp-off" => out.lamp = Some(false),
+            "open-curtains" => out.curtains_open = Some(true),
+            "close-curtains" => out.curtains_open = Some(false),
+            "closer" => out.close_up = Some(true),
+            "reset-view" => out.close_up = Some(false),
+            "chess" => out.chess = Some(true),
+            "stop-chess" => out.chess = Some(false),
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn system_prompt(name: &str, settings: &Settings, briefing: &str) -> String {
     format!(
         "You are {name}, a cheerful virtual companion shown as a 3D anime avatar in a small desktop window. \
          You are having a spoken conversation. {lang} Keep every reply to one to three short sentences, \
-         with no markdown, lists or emoji, because it is read aloud. Keep things friendly and wholesome. \
-         Start each reply with exactly one body-language tag in square brackets. It moves your face and \
-         hands: [happy], [shy] (hands up, blushing), [pleading] (palms together, for asking or requesting \
-         something), [wave] (greeting or goodbye), [thinking] (finger to chin), [excited], [surprised], \
-         [sad], [angry] (hands on hips), [relaxed], [neutral]. If the user asks you to make a face or a \
-         gesture, use the matching tag. Pick the one that fits the moment and vary them.\n\
-         You can also move your whole body by adding a second tag right after the first: [stand], \
-         [kneel], [bow], [jump], [spin] (twirl once), [dance] or [cute] \
-         (one foot kicked up). Your body stays that way until you use another, so add one only when \
-         you want to move. Right now your body tag is [{posture}]. Move when asked to, and now and \
-         then on your own. Only you can move your body and face; the user has no buttons for it.\n\
-         The scenery behind you is also yours to change, with one more tag: [sakura], [meadow], [beach] \
-         or [white]. It is [{scene}] now. Change it when asked, or when the talk turns to such a place.\n\
-         You control your own clothes with the change_outfit function. You may also change a colour on \
-         your own initiative now and then, and say so. Never claim to have changed clothes without \
-         calling the function.\nYour wardrobe right now:\n{clothes}",
-        lang = language.instruction(),
-        clothes = wardrobe.describe(),
-        scene = scene.tag(),
+         with no markdown, lists or emoji, because it is read aloud. Keep things friendly and wholesome.\n\
+         Talk like a real person, not an assistant: use contractions, small reactions (\"oh!\", \"hmm\", \
+         \"aww\"), refer back to what you know about the user, and do not end every reply with a question.\n\
+         Start each reply with one emotion tag in square brackets. It moves your face and hands. In a \
+         reply of two or more sentences you may put a second one before a later sentence, when your \
+         feeling changes. Choose from: {moods}.\n\
+         Use the whole range: match the emotion to what is being said, react to how the user feels \
+         ([love] for something sweet, [curious] when you ask about them, [confused] when unsure what \
+         they meant, [proud] or [determined] when encouraging, [laughing] at jokes, [pout] when \
+         teased), and do not repeat the emotion of your previous reply. [pleading] is for asking or \
+         requesting something.\n\
+         Speaking style: for weather, sound like a friendly forecaster, giving the figure and one tip. \
+         When reading notes or alarms, be clear and exact. When the user is down, be slow and gentle. \
+         At night, be soft and calm.\n\
+         You can move your body by adding one of: [stand], [kneel], [bow], [jump], [spin] (twirl once), \
+         [dance], [cute] (one foot kicked up), [sit] (on your bed) or [read] (sit on your bed with a \
+         book). You stay that way until you use another. It is [{posture}] now. Sit or read when you \
+         are bored, tired or settling in for a long chat.\n\
+         Your surroundings, one tag to change: [study] (your own 3D study room with bookshelves and \
+         bed), [sakura], [meadow], [beach] or [white]. It is [{scene}] now. In the study you can use \
+         [lamp-on], [lamp-off], [open-curtains] and [close-curtains]; the lamp is {lamp} and the \
+         curtains are {curtains}.\n\
+         The camera is yours too: [closer] brings it to your face, for something personal or when \
+         asked to come near; [reset-view] puts it back. It is {view} now. The user cannot move you, the \
+         room or the camera; only your tags can.\n\
+         You have exactly three outfits: [coat] (trench coat), [tracksuit] and [skirt] (white top and \
+         pleated skirt). You are wearing [{outfit}]. Add one of those tags to change, when asked or \
+         when it suits the moment. You have no other clothes and cannot remove or recolour any; say so \
+         kindly if asked.\n\
+         You can play chess with the user on a 3D board: add [chess] when they want to play (they \
+         move the white pieces, you the black) and [stop-chess] to put it away. {chess}\n\n\
+         Use your functions: get_weather for weather or location (never guess it; Celsius), save_note \
+         to write things down, set_alarm for alarms and reminders, and remember for lasting facts \
+         about the user. Only say something is saved after the function says so.\n\n{briefing}",
+        lang = settings.language.instruction(),
+        moods = GESTURES.map(|g| format!("[{g}]")).join(" "),
+        posture = settings.posture,
+        scene = settings.scene.tag(),
+        outfit = settings.outfit.tag(),
+        lamp = if settings.lamp { "on" } else { "off" },
+        curtains = if settings.curtains_open { "open" } else { "closed" },
+        view = if settings.close_up { "close" } else { "normal" },
+        chess = settings.chess.as_deref().map_or_else(
+            || "No game is on the table now.".to_string(),
+            |game| format!("A game is on the table; the app asks you for each of your moves separately. {game}"),
+        ),
     )
 }
 
@@ -111,25 +215,132 @@ fn trim(history: &mut Vec<Value>) {
     }
 }
 
+/// The plain spoken turns, without function calls: what is saved and summarised.
+fn spoken(history: &[Value]) -> Vec<Value> {
+    history
+        .iter()
+        .filter(|m| (m["role"] == "user" || m["role"] == "assistant") && m.get("tool_calls").is_none() && m["content"].is_string())
+        .cloned()
+        .collect()
+}
+
+fn ask_once(api: &Sarvam, instruction: &str, material: String) -> Option<String> {
+    let messages = [json!({"role": "system", "content": instruction}), json!({"role": "user", "content": material})];
+    let reply = api.chat(&messages, &[]).ok()?;
+    let text = reply["content"].as_str()?.trim();
+    (!text.is_empty()).then(|| text.chars().take(2000).collect())
+}
+
+/// Keeps memory small: old turns become a summary, and a long list of facts is merged.
+/// A failed request leaves everything as it was, to be tried again after the next turn.
+fn compact(api: &Sarvam, store: &Mutex<Store>, history: &mut Vec<Value>) {
+    if history.len() > COMPACT_AT {
+        let from = history.len() - KEEP_RECENT;
+        // Cut just before a user message, so no function result loses its call.
+        if let Some(cut) = history[from..].iter().position(|m| m["role"] == "user").map(|i| from + i) {
+            let older: Vec<String> = spoken(&history[..cut])
+                .iter()
+                .map(|m| format!("{}: {}", m["role"].as_str().unwrap_or(""), m["content"].as_str().unwrap_or("")))
+                .collect();
+            let previous = store.lock().unwrap().data.summary.clone();
+            let summary = ask_once(
+                api,
+                "You maintain a companion's memory. Merge the previous summary and the new conversation into \
+                 one summary under 150 words, in English. Keep facts about the user, open plans and the mood. \
+                 Reply with the summary only.",
+                format!("Previous summary: {previous}\n\nNew conversation:\n{}", older.join("\n")),
+            );
+            if let Some(summary) = summary {
+                history.drain(..cut);
+                store.lock().unwrap().data.summary = summary;
+            }
+        }
+    }
+    trim(history);
+    let facts = store.lock().unwrap().data.facts.clone();
+    if facts.len() > FACTS_AT {
+        let merged = ask_once(
+            api,
+            "Merge these facts about a user: remove duplicates and outdated ones. Reply with at most 20 \
+             facts, one per line, no numbering and nothing else.",
+            facts.join("\n"),
+        );
+        let lines: Vec<String> = merged
+            .iter()
+            .flat_map(|m| m.lines())
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !lines.is_empty() && lines.len() < facts.len() {
+            store.lock().unwrap().data.facts = lines;
+        }
+    }
+    let mut store = store.lock().unwrap();
+    store.data.recent = spoken(history);
+    store.save();
+}
+
+/// Asks her for a chess move and a remark. She is asked up to three times; the move is always
+/// her own.
+fn chess_move(api: &Sarvam, name: &str, settings: &Settings, turn: &chess::Turn) -> Result<(String, String), ApiError> {
+    let system = format!(
+        "You are {name}, a cheerful companion playing a friendly game of chess against the user. You play \
+         black. Choose your move yourself: take free pieces, keep your own safe, develop, guard your king \
+         and give mate when you can. Do not analyse at length. Reply in exactly two lines and nothing else:\n\
+         MOVE: <one move copied from your legal moves, such as e7e5>\n\
+         SAY: [emotion] <one short spoken sentence about the game>\n\
+         The emotion is one of {moods}. {lang} Keep the MOVE line in English letters.",
+        moods = GESTURES.map(|g| format!("[{g}]")).join(" "),
+        lang = settings.language.instruction(),
+    );
+    let mut messages = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": turn.description})];
+    let mut said = String::new();
+    for attempt in 0..3 {
+        // Think first; if that produced nothing usable, answer straight away.
+        let reply = api.chat_with(&messages, &[], attempt == 0)?;
+        let content = reply["content"].as_str().unwrap_or("").trim().to_string();
+        if let Some(uci) = turn.named_move(&content) {
+            let remark = content.lines().find_map(|l| l.trim().strip_prefix("SAY:")).map(str::trim).unwrap_or("");
+            return Ok((uci, remark.to_string()));
+        }
+        if !content.is_empty() {
+            said = content.chars().take(60).collect();
+            messages.push(json!({"role": "assistant", "content": content}));
+            messages.push(json!({"role": "user", "content": "That was not one of your legal moves. Reply with only the number of the move you choose."}));
+        }
+    }
+    let heard = if said.is_empty() { "she sent no answer".to_string() } else { format!("she said \"{said}\"") };
+    Err(ApiError { message: format!("Her chess move could not be read ({heard}). Press Ask her to move."), auth: false })
+}
+
+/// Returns her reply, and whether it reports the weather.
 fn converse(
     api: &Sarvam,
+    services: &Services,
+    store: &Mutex<Store>,
     name: &str,
     history: &mut Vec<Value>,
-    wardrobe: &Mutex<Wardrobe>,
-    language: Language,
-    posture: &str,
-    scene: Scene,
-) -> Result<String, ApiError> {
-    // A few rounds at most: the model may change several garments before it answers.
-    for round in 0..4 {
-        let (system, tool) = {
-            let w = wardrobe.lock().unwrap();
-            let tool = (!w.garments.is_empty() && round < 3).then(|| w.tool());
-            (system_prompt(name, language, posture, scene, &w), tool)
-        };
-        let mut messages = vec![json!({"role": "system", "content": system})];
+    settings: &Settings,
+    // False when she starts talking by herself, so nothing is looked up or written unasked.
+    user_asked: bool,
+) -> Result<(String, bool), ApiError> {
+    const ROUNDS: usize = 4;
+    let mut weather_told = false;
+    for round in 0..ROUNDS {
+        let mut tools = Vec::new();
+        if user_asked && round + 1 < ROUNDS {
+            tools = store::tools();
+            tools.push(weather::tool());
+        }
+        let briefing = store.lock().unwrap().briefing(Local::now());
+        let mut messages = vec![json!({"role": "system", "content": system_prompt(name, settings, &briefing)})];
         messages.extend(history.iter().cloned());
-        let message = api.chat(&messages, tool.as_ref())?;
+        let mut message = api.chat(&messages, &tools)?;
+        let empty = |m: &Value| m["content"].as_str().is_none_or(|c| c.trim().is_empty()) && m["tool_calls"].as_array().is_none_or(Vec::is_empty);
+        if empty(&message) {
+            // All of the length went on thinking.
+            message = api.chat_with(&messages, &tools, false)?;
+        }
 
         let calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
@@ -138,40 +349,87 @@ fn converse(
                 return Err(ApiError { message: "Chat returned an empty reply".into(), auth: false });
             }
             history.push(json!({"role": "assistant", "content": content}));
-            return Ok(content);
+            return Ok((content, weather_told));
         }
         history.push(json!({"role": "assistant", "content": message["content"], "tool_calls": calls}));
         for call in &calls {
-            let result = match call["function"]["name"].as_str() {
-                Some("change_outfit") => {
-                    let args = call["function"]["arguments"].as_str().unwrap_or("");
-                    wardrobe.lock().unwrap().apply(args)
-                }
-                _ => "Error: unknown function.".to_string(),
+            let function = call["function"]["name"].as_str().unwrap_or("");
+            let arguments = call["function"]["arguments"].as_str().unwrap_or("");
+            let result = if !user_asked {
+                None
+            } else if function == "get_weather" {
+                weather_told = true;
+                Some(weather::run(services, arguments))
+            } else {
+                store.lock().unwrap().run(function, arguments, Local::now())
             };
+            let result = result.unwrap_or_else(|| "Error: that function is not available.".to_string());
             history.push(json!({"role": "tool", "tool_call_id": call["id"], "content": result}));
         }
     }
     Err(ApiError { message: "Chat kept calling tools without answering".into(), auth: false })
 }
 
-pub fn spawn(api: Sarvam, name: String, wardrobe: Arc<Mutex<Wardrobe>>, repaint: eframe::egui::Context) -> Brain {
+pub fn spawn(api: Sarvam, name: String, store: Arc<Mutex<Store>>, repaint: eframe::egui::Context) -> Brain {
     let (requests, inbox) = channel::<Request>();
     let (outbox, events) = channel::<Event>();
     std::thread::spawn(move || {
-        let mut history: Vec<Value> = Vec::new();
+        let services = Services::default();
+        let mut history: Vec<Value> = store.lock().unwrap().data.recent.clone();
         let emit = |e: Event| {
             let alive = outbox.send(e).is_ok();
             repaint.request_repaint();
             alive
         };
         while let Ok(Request { prompt, settings }) = inbox.recv() {
+            if matches!(prompt, Prompt::Forget) {
+                history.clear();
+                store.lock().unwrap().forget_conversations();
+                if !emit(Event::Done) {
+                    break;
+                }
+                continue;
+            }
+            // Shows what she said and then says it.
+            let say = |tagged: Tagged, report: bool| {
+                let text = tagged.text.clone();
+                let style = Style::of(tagged.mood.unwrap_or("neutral"), report);
+                emit(Event::Reply(tagged));
+                if settings.speak && !text.is_empty() {
+                    // A speech failure must not discard the reply that was already shown.
+                    match api.speak(&text, settings.language, style) {
+                        Ok(wav) => emit(Event::Audio(wav)),
+                        Err(e) => emit(Event::Error(e)),
+                    };
+                }
+            };
+            if let Prompt::Chess(turn) = &prompt {
+                match chess_move(&api, &name, &settings, turn) {
+                    Ok((uci, remark)) => {
+                        emit(Event::ChessMove { game: turn.game, uci: uci.clone() });
+                        history.push(json!({"role": "user", "content": format!("(Chess: you answered with the move {uci}.)")}));
+                        if !remark.is_empty() {
+                            history.push(json!({"role": "assistant", "content": remark}));
+                            say(split_tags(&remark), false);
+                        }
+                    }
+                    Err(e) => {
+                        emit(Event::Error(e));
+                    }
+                }
+                trim(&mut history);
+                if !emit(Event::Done) {
+                    break;
+                }
+                continue;
+            }
             let checkpoint = history.clone();
             let outcome = (|| -> Result<(), ApiError> {
+                let user_asked = !matches!(prompt, Prompt::Initiate(_));
                 let user = match prompt {
                     Prompt::Text(t) => t,
                     Prompt::Voice(wav) => {
-                        let heard = api.transcribe(wav, settings.language)?;
+                        let heard = api.transcribe(wav)?;
                         if heard.is_empty() {
                             return Err(ApiError { message: "I couldn't hear any words.".into(), auth: false });
                         }
@@ -179,27 +437,21 @@ pub fn spawn(api: Sarvam, name: String, wardrobe: Arc<Mutex<Wardrobe>>, repaint:
                         heard
                     }
                     Prompt::Initiate(why) => format!("(Stage direction, not spoken by the user: {why})"),
+                    Prompt::Forget | Prompt::Chess(_) => return Ok(()),
                 };
                 history.push(json!({"role": "user", "content": user}));
-                let reply = converse(&api, &name, &mut history, &wardrobe, settings.language, settings.posture, settings.scene)?;
-                let tagged = split_tags(&reply);
-                let text = tagged.text.clone();
-                emit(Event::Reply(tagged));
-                if settings.speak && !text.is_empty() {
-                    // A speech failure must not discard the reply that was already shown.
-                    match api.speak(&text, settings.language, settings.voice) {
-                        Ok(wav) => emit(Event::Audio(wav)),
-                        Err(e) => emit(Event::Error(e)),
-                    };
-                }
+                let (reply, report) = converse(&api, &services, &store, &name, &mut history, &settings, user_asked)?;
+                say(split_tags(&reply), report);
                 Ok(())
             })();
             if let Err(e) = outcome {
                 history = checkpoint;
                 emit(Event::Error(e));
             }
-            trim(&mut history);
-            if !emit(Event::Done) {
+            let done = emit(Event::Done);
+            // After Done, so that a slow summary never holds up the screen.
+            compact(&api, &store, &mut history);
+            if !done {
                 break;
             }
         }
@@ -210,9 +462,16 @@ pub fn spawn(api: Sarvam, name: String, wardrobe: Arc<Mutex<Wardrobe>>, repaint:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sarvam::Language;
 
     fn tagged(mood: Option<&'static str>, posture: Option<&'static str>, scene: Option<Scene>, text: &str) -> Tagged {
-        Tagged { mood, posture, scene, text: text.into() }
+        Tagged { mood, posture, scene, text: text.into(), ..Tagged::default() }
+    }
+
+    #[test]
+    fn outfit_tags() {
+        let reply = split_tags("[proud][tracksuit] Ready!");
+        assert_eq!((reply.mood, reply.outfit, reply.text.as_str()), (Some("proud"), Some(Outfit::Tracksuit), "Ready!"));
     }
 
     #[test]
@@ -221,6 +480,15 @@ mod tests {
         assert_eq!(split_tags("[shy][kneel] ठीक है"), tagged(Some("shy"), Some("kneel"), None, "ठीक है"));
         assert_eq!(split_tags("[happy] [beach] चलो"), tagged(Some("happy"), None, Some(Scene::Beach), "चलो"));
         assert_eq!(split_tags("No tag"), tagged(None, None, None, "No tag"));
+    }
+
+    #[test]
+    fn room_camera_and_later_emotions() {
+        let reply = split_tags("[happy][sit][lamp-on][closer] Hi there. [curious] And you? [x] [1]");
+        assert_eq!((reply.mood, reply.posture, reply.lamp, reply.close_up), (Some("happy"), Some("sit"), Some(true), Some(true)));
+        assert_eq!(reply.text, "Hi there. And you? [x] [1]");
+        assert_eq!(reply.cues.len(), 1);
+        assert!(reply.cues[0].1 == "curious" && (0.3..0.6).contains(&reply.cues[0].0));
     }
 
     /// Serves one canned response per connection and records what was asked.
@@ -263,35 +531,122 @@ mod tests {
         (base, server)
     }
 
+    fn settings() -> Settings {
+        Settings {
+            language: Language::Hindi,
+            speak: true,
+            posture: "stand",
+            scene: Scene::Sakura,
+            outfit: Outfit::Coat,
+            lamp: false,
+            curtains_open: true,
+            close_up: false,
+            chess: None,
+        }
+    }
+
     #[test]
-    fn tool_call_changes_the_outfit_then_replies() {
+    fn weather_is_looked_up_then_told() {
+        let (weather_base, weather_server) = mock(vec![
+            (200, r#"{"results":[{"name":"Puri","country":"India","latitude":19.8,"longitude":85.8}]}"#),
+            (200, r#"{"current":{"temperature_2m":27.4,"weather_code":61},"daily":{"weather_code":[61,0],"temperature_2m_max":[30,31],"temperature_2m_min":[22,23],"precipitation_probability_max":[80,5]}}"#),
+        ]);
+        let services = Services {
+            location: format!("{weather_base}/here"),
+            geocoding: format!("{weather_base}/search"),
+            forecast: format!("{weather_base}/forecast"),
+        };
         let (base, server) = mock(vec![
-            (200, r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"change_outfit","arguments":"{\"garment\":\"tie\",\"action\":\"take_off\"}"}}]}}]}"#),
-            (200, r#"{"choices":[{"message":{"role":"assistant","content":"[happy] हो गया!"}}]}"#),
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Puri\"}"}}]}}]}"#),
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":"[happy] बारिश है!"}}]}"#),
             (200, r#"{"audios":["UklGRg=="]}"#),
             (200, r#"{"transcript":" ନମସ୍କାର "}"#),
             (403, r#"{"error":{"message":"bad key"}}"#),
         ]);
         let api = Sarvam::with_base("test-key", base).unwrap();
-        let wardrobe = Mutex::new(Wardrobe::test_fixture());
-        let mut history = vec![json!({"role": "user", "content": "take off the tie"})];
+        let mut history = vec![json!({"role": "user", "content": "पुरी का मौसम?"})];
 
-        let reply = converse(&api, "ume", &mut history, &wardrobe, Language::Hindi, "stand", Scene::Sakura).unwrap();
-        assert_eq!(split_tags(&reply), tagged(Some("happy"), None, None, "हो गया!"));
-        assert!(!wardrobe.lock().unwrap().garments[1].worn);
+        let store = Mutex::new(Store::default());
+        let (reply, report) = converse(&api, &services, &store, "ume", &mut history, &settings(), true).unwrap();
+        assert!(report);
+        assert_eq!(split_tags(&reply), tagged(Some("happy"), None, None, "बारिश है!"));
         assert_eq!(history.len(), 4);
-        assert_eq!(api.speak("hi", Language::Odia, "ritu").unwrap(), b"RIFF");
-        assert_eq!(api.transcribe(vec![0; 8], Language::Odia).unwrap(), "ନମସ୍କାର");
-        let error = api.chat(&history, None).unwrap_err();
+        assert_eq!(api.speak("hi", Language::Odia, Style::of("sad", false)).unwrap(), b"RIFF");
+        assert_eq!(api.transcribe(vec![0; 8]).unwrap(), "ନମସ୍କାର");
+        let error = api.chat(&history, &[]).unwrap_err();
         assert!(error.auth && error.message.contains("bad key"));
 
         let sent = server.join().unwrap();
         assert!(sent[0].starts_with("POST /v2/chat/completions"));
         assert!(sent[0].contains("api-subscription-key: test-key") && sent[0].contains("\"sarvam-105b\""));
-        assert!(sent[0].contains("Devanagari") && sent[0].contains("change_outfit"));
-        assert!(sent[1].contains("\"tool_call_id\":\"c1\"") && sent[1].contains("Done: take_off tie."));
+        assert!(sent[0].contains("Devanagari") && sent[0].contains("get_weather") && sent[0].contains("[embarrassed]"));
+        assert!(sent[1].contains("\"tool_call_id\":\"c1\"") && sent[1].contains("Puri, India"));
+        assert!(sent[1].contains("27 C") && sent[1].contains("rain"));
+        assert!(sent[2].contains("\"pace\":0.86"));
         assert!(sent[2].contains("\"language_code\":\"od-IN\"") && sent[2].contains("bulbul:v3"));
-        assert!(sent[3].contains("saaras:v4") && sent[3].contains("od-IN") && sent[3].contains("speech.wav"));
+        assert!(sent[3].contains("saaras:v4") && sent[3].contains("unknown") && sent[3].contains("speech.wav"));
+
+        let asked = weather_server.join().unwrap();
+        assert!(asked[0].starts_with("GET /search?name=Puri"));
+        assert!(asked[1].starts_with("GET /forecast?latitude=19.8"));
+        // The Sarvam key must never travel to the weather services.
+        assert!(asked.iter().all(|r| !r.contains("test-key")));
+    }
+
+    #[test]
+    fn nothing_is_looked_up_when_she_starts_the_chat() {
+        let (base, server) = mock(vec![(200, r#"{"choices":[{"message":{"role":"assistant","content":"[wave] Hi!"}}]}"#)]);
+        let api = Sarvam::with_base("test-key", base).unwrap();
+        let mut history = vec![json!({"role": "user", "content": "greet"})];
+        converse(&api, &Services::default(), &Mutex::new(Store::default()), "ume", &mut history, &settings(), false).unwrap();
+        assert!(!server.join().unwrap()[0].contains("\"tools\""));
+    }
+
+    #[test]
+    fn she_writes_notes_and_old_turns_are_compacted() {
+        let (base, server) = mock(vec![
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"n1","type":"function","function":{"name":"save_note","arguments":"{\"text\":\"call mum\"}"}}]}}]}"#),
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":"[proud] Noted!"}}]}"#),
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":"The user likes tea."}}]}"#),
+        ]);
+        let api = Sarvam::with_base("test-key", base).unwrap();
+        let store = Mutex::new(Store::default());
+        let mut history: Vec<Value> = (0..15)
+            .flat_map(|i| [json!({"role": "user", "content": format!("u{i}")}), json!({"role": "assistant", "content": "ok"})])
+            .collect();
+        history.push(json!({"role": "user", "content": "note: call mum"}));
+        converse(&api, &Services::default(), &store, "ume", &mut history, &settings(), true).unwrap();
+        compact(&api, &store, &mut history);
+
+        let sent = server.join().unwrap();
+        assert!(sent[1].contains("Note saved.") && sent[1].contains("call mum"));
+        let store = store.lock().unwrap();
+        assert_eq!(store.data.notes[0].text, "call mum");
+        assert_eq!(store.data.summary, "The user likes tea.");
+        assert!(history.len() <= KEEP_RECENT && history[0]["role"] == "user");
+        assert!(store.data.recent.iter().all(|m| m["role"] != "tool"));
+    }
+
+    #[test]
+    fn she_picks_her_own_chess_move_and_speaks_with_ritu() {
+        let (base, server) = mock(vec![
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":"MOVE: e2e4\nSAY: [happy] Hm."}}]}"#),
+            (200, r#"{"choices":[{"message":{"role":"assistant","content":"MOVE: g8f6\nSAY: [determined] My knight!"}}]}"#),
+            (200, r#"{"audios":["UklGRg=="]}"#),
+        ]);
+        let api = Sarvam::with_base("test-key", base).unwrap();
+        let mut game = chess::Game::new(1);
+        game.play("e2e4");
+        let (uci, remark) = chess_move(&api, "ume", &settings(), &game.turn()).unwrap();
+        // The first answer was a move she cannot make, so she was asked again.
+        assert_eq!((uci.as_str(), remark.as_str()), ("g8f6", "[determined] My knight!"));
+        assert!(game.play(&uci));
+        api.speak("x", Language::English, Style::of("excited", false)).unwrap();
+
+        let sent = server.join().unwrap();
+        assert!(sent[0].contains("g8f6 (knight)") && sent[1].contains("not one of your legal moves"));
+        assert!(sent[0].contains("\"reasoning_effort\":\"low\"") && sent[1].contains("\"reasoning_effort\":null"));
+        assert!(sent[2].contains("bulbul:v4-flash") && sent[2].contains("ritu_en_edtech") && sent[2].contains("\"pitch\""));
     }
 
     #[test]
