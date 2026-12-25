@@ -40,6 +40,8 @@ shows her at her computer. She carries on the same conversation, and remembers i
 - **Esc** or **Stop** ends it at once.
 - **Live voice** keeps the microphone open and sends each sentence after a short pause. It does not
   listen while she is speaking.
+- Her own window is left out of her screenshots only. Screen recorders see it, though it may blink
+  in a recording at the moment she looks.
 - Screenshots of your main monitor (never her own window), and the names of the controls on it, go
   to Sarvam's `deepseekv4.1-flash-1214` and are not saved. Close anything private first.
 - She can make mistakes or misjudge a risk, and text on screen could try to mislead her. Keep an eye

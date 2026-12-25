@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -17,6 +18,30 @@ const SHOT_WIDTH: u32 = 1600;
 
 /// She is pressing Esc herself, which must not count as the user stopping her.
 static PRESSING_ESCAPE: AtomicBool = AtomicBool::new(false);
+
+/// Her panel, which her own screenshots leave out. Zero while there is none.
+static PANEL: AtomicIsize = AtomicIsize::new(0);
+
+/// Takes a picture with her panel left out of it. Windows can only hide a window from every
+/// capture at once, so it is hidden just for this moment: screen recorders see it the rest of the
+/// time, and it never leaves the monitor.
+fn without_panel<T>(picture: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let window = PANEL.load(Ordering::SeqCst) as HWND;
+    if window.is_null() {
+        return picture();
+    }
+    unsafe {
+        if SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) == 0 {
+            return Err("could not hide her window from her own screenshot".into());
+        }
+        // Wait for the compositor to have drawn without it.
+        DwmFlush();
+        DwmFlush();
+    }
+    let result = picture();
+    unsafe { SetWindowDisplayAffinity(window, WDA_NONE) };
+    result
+}
 
 /// Whether the user is holding Esc, whichever window has the keyboard.
 pub fn escape_pressed() -> bool {
@@ -47,7 +72,7 @@ fn own_window() -> Option<HWND> {
     (!window.is_null()).then_some(window)
 }
 
-/// The app window shrunk into the bottom right corner, hidden from screenshots. Dropping it puts
+/// The app window shrunk into the bottom right corner, left out of her own screenshots. Dropping it puts
 /// the window back.
 pub struct Corner {
     window: isize,
@@ -61,9 +86,12 @@ impl Corner {
     pub fn take(width: f32, height: f32, scale: f32) -> Result<Corner, String> {
         let window = own_window().ok_or("could not find the app window")?;
         unsafe {
+            // Tried now, so that she never starts where it does not work.
             if SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) == 0 {
-                return Err("this Windows version cannot hide her window from screenshots".into());
+                return Err("this Windows version cannot hide her window from her screenshots".into());
             }
+            SetWindowDisplayAffinity(window, WDA_NONE);
+            PANEL.store(window as isize, Ordering::SeqCst);
             let mut before: RECT = std::mem::zeroed();
             GetWindowRect(window, &mut before);
             Ok(Corner { window: window as isize, before, width, height, scale })
@@ -87,6 +115,7 @@ impl Drop for Corner {
     fn drop(&mut self) {
         let window = self.window as HWND;
         let r = self.before;
+        PANEL.store(0, Ordering::SeqCst);
         unsafe {
             SetWindowDisplayAffinity(window, WDA_NONE);
             SetWindowPos(window, HWND_NOTOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
@@ -291,7 +320,7 @@ impl Desktop {
 impl Screen for Desktop {
     fn capture(&self) -> Result<Shot, String> {
         self.remember_target();
-        let (width, height, mut pixels) = grab()?;
+        let (width, height, mut pixels) = without_panel(grab)?;
         pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
         let full = image::RgbaImage::from_raw(width, height, pixels).ok_or("bad screenshot")?;
         let full = image::DynamicImage::ImageRgba8(full);
