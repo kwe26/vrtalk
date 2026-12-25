@@ -8,10 +8,10 @@ A small desktop window with a VRM avatar you can talk to, using Sarvam's APIs.
 <tr>
 <td align="center"><img src="screenshots/study.png" width="240" alt="The study room"><br>The study room</td>
 <td align="center"><img src="screenshots/reading.png" width="240" alt="Reading on her bed"><br>Reading on her bed</td>
-<td align="center"><img src="screenshots/chess.png" width="240" alt="Playing chess"><br>Playing chess</td>
+<td align="center"><img src="screenshots/chess.png?v=9" width="240" alt="Playing chess"><br>Playing chess</td>
 </tr>
 <tr>
-<td align="center"><img src="screenshots/thinking.png" width="240" alt="Thinking about her move"><br>Thinking about her move</td>
+<td align="center"><img src="screenshots/thinking.png?v=9" width="240" alt="Thinking about her move"><br>Thinking about her move</td>
 <td align="center"><img src="screenshots/expressions.png" width="240" alt="Up close"><br>Up close</td>
 <td align="center"><img src="screenshots/sakura.png" width="240" alt="Outdoors, in another outfit"><br>Outdoors, in another outfit</td>
 </tr>
