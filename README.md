@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="screenshots/headerimg.png" width="100%" alt="VRTalk: the avatar in a trench coat by a lake at sunset">
+</p>
+
 # VRTalk
 
 A small desktop window with a VRM avatar you can talk to, using Sarvam's APIs.
