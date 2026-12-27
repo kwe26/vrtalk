@@ -35,28 +35,45 @@ uniform float u_blush;
 uniform vec3 u_light;
 uniform vec3 u_key;
 uniform vec3 u_eye;
-uniform vec3 u_rim;
-uniform vec3 u_rim_from;
+uniform vec3 u_lamp;
+uniform vec3 u_lamp_at;
+uniform vec3 u_window;
+uniform vec3 u_window_at;
+uniform float u_scale;
 uniform vec3 u_cheek_left;
 uniform vec3 u_cheek_right;
 out vec4 o_color;
+
+// Light from a lamp or window: how much reaches this spot, wrapping softly round the shape.
+vec3 from_source(vec3 color, vec3 at, vec3 n) {
+    vec3 to = (at - v_position) / u_scale;
+    float facing = smoothstep(-0.25, 0.9, dot(n, normalize(to)));
+    return color * facing / (1.0 + 0.9 * dot(to, to));
+}
+
 void main() {
     vec4 c = texture(u_texture, v_uv) * u_color;
     if (c.a < u_cutoff) discard;
     vec3 n = normalize(v_normal);
     float light = dot(n, u_key);
     float lit = smoothstep(-0.15, 0.25, light);
-    c.rgb *= mix(mix(u_shade, vec3(1.0), 0.45), vec3(1.0), lit);
+    c.rgb *= mix(mix(u_shade, vec3(1.0), 0.35), vec3(1.0), lit);
+    // A gentle fall-off across each form, so that white cloth keeps its folds.
+    float form = 0.86 + 0.14 * clamp(light, 0.0, 1.0);
     if (u_blush > 0.0) {
         float d = min(distance(v_position, u_cheek_left), distance(v_position, u_cheek_right));
         c.rgb = mix(c.rgb, vec3(1.0, 0.45, 0.5), u_blush * 0.55 * smoothstep(0.032, 0.004, d));
     }
-    c.rgb *= u_light;
+    vec3 sources = from_source(u_lamp, u_lamp_at, n) + from_source(u_window, u_window_at, n);
+    c.rgb *= u_light * form + sources;
     if (u_blend < 0.5) {
-        // A thin edge of light on the side that faces the lamp.
+        // A thin edge of light on the sides that face the lamp and the window.
         float edge = pow(1.0 - abs(dot(n, normalize(u_eye - v_position))), 3.0);
-        c.rgb += u_rim * edge * smoothstep(-0.1, 0.6, dot(n, u_rim_from));
+        c.rgb += sources * edge * 0.8;
     }
+    // The brightest parts level off instead of turning flat white.
+    vec3 over = max(c.rgb - 0.8, 0.0);
+    c.rgb = min(c.rgb, 0.8) + 0.2 * (1.0 - exp(-over / 0.2));
     o_color = vec4(c.rgb, u_blend > 0.5 ? c.a : 1.0);
 }
 "#;
@@ -76,6 +93,11 @@ pub struct Blush {
     pub cheeks: [[f32; 3]; 2],
 }
 
+/// Passing clouds dim the sun a little, slowly and unevenly.
+pub fn clouds(time: f32) -> f32 {
+    0.94 + 0.04 * (time * 0.11).sin() + 0.02 * (time * 0.27 + 1.0).sin()
+}
+
 /// How she is lit.
 #[derive(Clone, Copy)]
 pub struct Lighting {
@@ -83,15 +105,29 @@ pub struct Lighting {
     /// Towards the main light.
     pub key: Vec3,
     pub eye: Vec3,
-    /// Colour of the light catching her edge, and where it comes from.
-    pub rim: Vec3,
-    pub rim_from: Vec3,
+    /// The floor lamp and the window: colour with strength, and place.
+    pub lamp: Vec3,
+    pub lamp_at: Vec3,
+    pub window: Vec3,
+    pub window_at: Vec3,
+    /// World units to a metre of the room.
+    pub scale: f32,
 }
 
 impl Lighting {
     /// The open-air scenes.
-    pub fn daylight() -> Self {
-        Lighting { tint: Vec3::ONE, key: Vec3::new(0.3, 0.45, 0.85).normalize(), eye: Vec3::Z * 4.0, rim: Vec3::ZERO, rim_from: Vec3::Y }
+    pub fn daylight(eye: Vec3, scale: f32, time: f32) -> Self {
+        Lighting {
+            tint: Vec3::new(1.03, 0.99, 0.96) * clouds(time),
+            key: Vec3::new(0.3, 0.45, 0.85).normalize(),
+            eye,
+            lamp: Vec3::ZERO,
+            lamp_at: Vec3::Y,
+            // The sky behind her, catching her edges.
+            window: Vec3::new(0.5, 0.52, 0.55),
+            window_at: Vec3::new(-0.6, 2.0, -1.4) * scale,
+            scale,
+        }
     }
 }
 
@@ -240,11 +276,14 @@ impl Renderer {
                 ("u_light", lighting.tint),
                 ("u_key", lighting.key),
                 ("u_eye", lighting.eye),
-                ("u_rim", lighting.rim),
-                ("u_rim_from", lighting.rim_from),
+                ("u_lamp", lighting.lamp),
+                ("u_lamp_at", lighting.lamp_at),
+                ("u_window", lighting.window),
+                ("u_window_at", lighting.window_at),
             ] {
                 gl.uniform_3_f32_slice(loc(name).as_ref(), &value.to_array());
             }
+            gl.uniform_1_f32(loc("u_scale").as_ref(), lighting.scale);
             gl.uniform_3_f32_slice(loc("u_cheek_left").as_ref(), &blush.cheeks[0]);
             gl.uniform_3_f32_slice(loc("u_cheek_right").as_ref(), &blush.cheeks[1]);
 

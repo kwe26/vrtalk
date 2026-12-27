@@ -33,6 +33,9 @@ is this error?"). She asks **Can I use your screen?**; answer with the button or
 window then shrinks into the bottom right corner with a red dot, "Ume is using your screen", and
 shows her at her computer. She carries on the same conversation, and remembers it afterwards.
 
+- She can set things up with PowerShell commands. Only plain look-ups (a `--version`, `winget search`)
+  run by themselves; every other command is shown to you in full and waits for **Allow**. Commands
+  are not run as administrator, and you have to answer any Windows prompt yourself.
 - She clicks buttons, fields and links by name where Windows lists them, and otherwise by position.
 - Low and medium risk actions go ahead by themselves. High risk ones (deleting, sending, buying,
   installing, running commands and the like) ask first. The model judges the risk, and the app also
@@ -48,6 +51,12 @@ shows her at her computer. She carries on the same conversation, and remembers i
   on her.
 - Windows does not let her type into programs running as administrator.
 
+## Web
+
+Ask about news or anything current and she searches the web (through Bing) and reads pages, in chat
+or during screen help. Your search words go to Bing, and the pages she reads see your IP address. She
+cannot read addresses on this PC or your local network.
+
 ## Run
 
 ```powershell
@@ -59,6 +68,17 @@ anyone you give the `.exe` to gets them too.
 The first time, click the round button at the top right, paste your Sarvam API key and press
 **Start talking**. The key is saved encrypted for your Windows account, and she connects by herself
 from then on. **Change key** deletes it. The window has a fixed size.
+
+## Build the installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer/build.ps1
+```
+
+This makes `dist/VRTalk-Setup-<version>.msi`, which installs **VRTalk - Assistant from Ume** with Start
+menu and desktop shortcuts, for the current user and without administrator rights. It needs WiX 5; the
+two commands to install it are at the top of [the script](installer/build.ps1). The icon is a picture
+of Ume herself, made by [make_art.py](installer/make_art.py).
 
 ## Using it
 
@@ -87,7 +107,10 @@ from then on. **Change key** deletes it. The window has a fixed size.
 - **Voice styles**: speed and liveliness follow her emotion, with a clearer delivery for weather.
 - **Outfits**: trench coat, tracksuit, or top and skirt. Ask her, let her choose, or pick in settings.
   Plain shorts are painted onto the body so no pose can show underwear.
-- **Emotions**: 23 of them, from laughing and wink to pout, sleepy and determined.
+- **Lighting**: follows the clock, from dawn to sun patches on the floor, orange dusk and moonlight.
+  The lamp and window light her more as she gets nearer.
+- **Emotions**: 24 of them, from laughing and wink to pout, sleepy and determined. For a secret she
+  leans in and whispers behind her hand, more quietly, and the camera comes close.
 - **Weather**: ask "what's the weather?" or name a city. Without a city, your approximate location is
   looked up from your IP address with ipwho.is; forecasts come from
   [Open-Meteo](https://open-meteo.com/) (free for non-commercial use). Nothing is looked up unless

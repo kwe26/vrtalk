@@ -214,7 +214,13 @@ where
 
 impl Playback {
     pub fn start(wav: &[u8]) -> Result<Self> {
-        let (mono, source_rate) = decode_wav(wav)?;
+        Self::start_at(wav, 1.0)
+    }
+
+    /// Plays at a share of the full volume.
+    pub fn start_at(wav: &[u8], volume: f32) -> Result<Self> {
+        let (mut mono, source_rate) = decode_wav(wav)?;
+        mono.iter_mut().for_each(|s| *s *= volume);
         let device = cpal::default_host().default_output_device().context("no speaker found")?;
         let supported = device.default_output_config().context("speaker is not available")?;
         let config = supported.config();

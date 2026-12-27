@@ -58,9 +58,9 @@ fn is_ours(window: HWND) -> bool {
 fn own_window() -> Option<HWND> {
     unsafe extern "system" fn found(window: HWND, out: LPARAM) -> i32 {
         unsafe {
-            let mut title = [0u16; 16];
+            let mut title = [0u16; 64];
             let length = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
-            if is_ours(window) && String::from_utf16_lossy(&title[..length]) == "VRTalk" {
+            if is_ours(window) && String::from_utf16_lossy(&title[..length]) == crate::APP_NAME {
                 *(out as *mut *mut c_void) = window;
                 return 0;
             }
@@ -318,6 +318,10 @@ impl Desktop {
 }
 
 impl Screen for Desktop {
+    fn command(&self, command: &str, stop: &AtomicBool) -> Result<String, String> {
+        crate::shell::run(command, stop)
+    }
+
     fn capture(&self) -> Result<Shot, String> {
         self.remember_target();
         let (width, height, mut pixels) = without_panel(grab)?;
@@ -425,6 +429,15 @@ impl Screen for Desktop {
                 result?;
             }
             Action::Wait(seconds) => sleep(Duration::from_secs_f32(*seconds)),
+            Action::Open(url) => {
+                // Handed to Windows as one argument, so nothing in the address is run.
+                std::process::Command::new("rundll32.exe")
+                    .args(["url.dll,FileProtocolHandler", url])
+                    .spawn()
+                    .map_err(|e| format!("could not open it: {e}"))?;
+                sleep(Duration::from_secs(2));
+            }
+            Action::Command(_) => return Err("commands are run separately".into()),
         }
         // Let the screen catch up before the next look.
         sleep(Duration::from_millis(600));

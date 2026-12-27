@@ -4,6 +4,7 @@
 //! the origin and facing +Z.
 
 use crate::chess::{self, Kind};
+use crate::render::{self, Lighting};
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3};
 
@@ -12,6 +13,8 @@ pub const SIT_SPOT: Vec3 = Vec3::new(0.3, 0.0, -0.66);
 const WALL: f32 = -1.5;
 /// The glow of the floor lamp.
 pub const LAMP: Vec3 = Vec3::new(-0.27, 1.36, WALL + 0.34);
+/// Where the light of the window comes from.
+const WINDOW: Vec3 = Vec3::new(0.2, 1.57, -1.3);
 
 /// What the room looks like right now.
 #[derive(Clone)]
@@ -28,7 +31,10 @@ pub struct Set {
 
 #[derive(Clone)]
 pub struct State {
-    pub lamp: bool,
+    /// How brightly the lamp is lit, 0..1.
+    pub lamp: f32,
+    /// Seconds, for clouds and the lamp's faint flicker.
+    pub time: f32,
     /// 0 = curtains drawn, 1 = open.
     pub curtains: f32,
     /// Local time of day in hours, for the clock and the sky.
@@ -47,24 +53,66 @@ pub struct State {
 }
 
 impl State {
-    fn daylight(&self) -> f32 {
-        let sun = if (7.0..17.0).contains(&self.hour) {
-            1.0
-        } else if (5.5..7.0).contains(&self.hour) || (17.0..19.0).contains(&self.hour) {
-            0.55
-        } else {
-            0.08
+    /// How far the sun is up, 0..1, rising and setting gradually.
+    fn sun(&self) -> f32 {
+        let step = |from: f32, to: f32| {
+            let t = ((self.hour - from) / (to - from)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
         };
-        sun * (0.25 + 0.75 * self.curtains)
+        step(5.5, 7.5) * (1.0 - step(17.0, 19.5))
     }
 
-    /// Overall light colour; also applied to her, so that she belongs in the room.
-    pub fn light(&self) -> [f32; 3] {
-        let day = self.daylight();
+    /// Strongest while the sun is half up: the orange of dawn and dusk.
+    fn dusk(&self) -> f32 {
+        let sun = self.sun();
+        4.0 * sun * (1.0 - sun)
+    }
+
+    /// Daylight reaching the room.
+    fn daylight(&self) -> f32 {
+        self.sun() * (0.25 + 0.75 * self.curtains)
+    }
+
+    fn lamp_glow(&self) -> f32 {
+        // Sunlight outshines it.
+        self.lamp * (1.0 - 0.6 * self.daylight()) * (1.0 + 0.015 * (self.time * 7.3).sin() + 0.015 * (self.time * 11.9).sin())
+    }
+
+    /// Colour and strength of the light from the window: sun, dusk or moon.
+    fn window_light(&self) -> Vec3 {
+        let color = Vec3::new(0.35, 0.45, 0.8)
+            .lerp(Vec3::new(1.0, 0.96, 0.88), self.sun())
+            .lerp(Vec3::new(1.0, 0.6, 0.38), self.dusk() * 0.8);
+        color * (0.2 + 0.8 * self.sun().max(self.dusk() * 0.8)) * (0.25 + 0.75 * self.curtains) * render::clouds(self.time)
+    }
+
+    /// The even light of the room; it also falls on her, so that she belongs there.
+    fn light(&self) -> Vec3 {
         // A lit lamp is warm; an unlit room at night turns dim and blue.
-        let (lit, dark) = (Vec3::new(1.02, 0.96, 0.9), Vec3::new(0.62, 0.66, 0.82));
-        let night = if self.lamp { lit } else { dark };
-        night.lerp(Vec3::new(1.02, 1.01, 0.99), day).into()
+        let night = Vec3::new(0.5, 0.55, 0.74).lerp(Vec3::new(0.86, 0.79, 0.71), self.lamp);
+        let day = Vec3::new(0.97, 0.92, 0.88).lerp(Vec3::new(0.92, 0.79, 0.71), self.dusk() * 0.6);
+        night.lerp(day, self.daylight())
+    }
+
+    /// The same light on her, seen from `eye` looking at `target`; `s` is a metre of the room.
+    pub fn lighting(&self, eye: Vec3, target: Vec3, s: f32) -> Lighting {
+        Lighting {
+            tint: self.light(),
+            // From the viewer's side and a little above, so her face is never in its own shadow.
+            key: ((eye - target).normalize_or(Vec3::Z) + Vec3::new(-0.3, 0.45, 0.0)).normalize(),
+            eye,
+            lamp: Vec3::new(1.0, 0.66, 0.34) * 0.75 * self.lamp_glow(),
+            lamp_at: LAMP * s,
+            window: self.window_light() * 0.6,
+            window_at: WINDOW * s,
+            scale: s,
+        }
+    }
+
+    /// Towards the sun, which crosses the window from one side to the other during the day.
+    fn sun_direction(&self) -> Vec3 {
+        let noon = ((self.hour - 12.5) / 6.5).clamp(-1.0, 1.0);
+        Vec3::new(-0.55 * noon, 1.45 - 0.55 * noon * noon, -1.0)
     }
 }
 
@@ -311,14 +359,8 @@ fn build(state: &State) -> Vec<Vertex> {
 
     // Window, with a sky that follows the clock.
     let (wx, wy) = ([-0.16, 0.56], [1.12, 2.02]);
-    let night = !(5.5..19.0).contains(&state.hour);
-    let sky = if night {
-        rgb(36, 44, 92)
-    } else if (7.0..17.0).contains(&state.hour) {
-        rgb(168, 214, 250)
-    } else {
-        rgb(250, 176, 138)
-    };
+    let night = state.sun() < 0.15;
+    let sky = rgb(36, 44, 92).lerp(rgb(168, 214, 250), state.sun()).lerp(rgb(250, 176, 138), state.dusk() * 0.85);
     b.panel(wx, wy, WALL + 0.005, sky, 1.0);
     if night {
         for i in 0..14 {
@@ -375,8 +417,8 @@ fn build(state: &State) -> Vec<Vertex> {
     let lamp = Vec3::new(-0.27, 0.0, WALL + 0.34);
     b.cone(lamp + Vec3::Y * 0.005, 0.11, 0.02, 0.03, dark_wood, 0.0);
     b.cuboid([lamp.x - 0.012, 0.0, lamp.z - 0.012], [lamp.x + 0.012, 1.34, lamp.z + 0.012], dark_wood);
-    let shade = if state.lamp { rgb(255, 224, 160) } else { rgb(168, 140, 130) };
-    b.cone(lamp + Vec3::Y * 1.26, 0.15, 0.09, 0.2, shade, if state.lamp { 1.0 } else { 0.0 });
+    let shade = rgb(168, 140, 130).lerp(rgb(255, 224, 160), state.lamp);
+    b.cone(lamp + Vec3::Y * 1.26, 0.15, 0.09, 0.2, shade, state.lamp);
 
     // The bed: frame, mattress, blanket, pillow and headboard.
     let seat = state.seat;
@@ -438,6 +480,9 @@ uniform float u_lamp;
 uniform vec3 u_lamp_at;
 uniform vec3 u_sky;
 uniform vec3 u_feet;
+uniform vec3 u_sun;
+uniform vec3 u_sun_from;
+uniform float u_gap;
 uniform float u_table;
 in vec3 v_position;
 in vec3 v_normal;
@@ -448,7 +493,7 @@ void main() {
     vec3 n = normalize(v_normal);
     if (!gl_FrontFacing) n = -n;
     // Soft light from above everywhere, weaker than the lamp and window so that they show.
-    vec3 c = v_color * u_light * (0.66 + 0.14 * n.y + 0.08 * n.z);
+    vec3 c = v_color * u_light * (0.64 + 0.14 * n.y + 0.08 * n.z);
 
     // The window, coloured by the time of day.
     vec3 to_window = vec3(0.2, 1.57, -1.3) - v_position;
@@ -460,6 +505,14 @@ void main() {
     float near = max(dot(n, normalize(to_lamp)), 0.0);
     c += v_color * vec3(1.0, 0.7, 0.36) * u_lamp * (0.2 + 0.8 * near) * 0.62 / (1.0 + 1.9 * dot(to_lamp, to_lamp));
 
+    // Sunlight falling through the panes onto the floor and the bed.
+    float away = v_position.z + 1.5;
+    vec3 pane = v_position + u_sun_from * away;
+    vec2 across = abs(pane.xy - vec2(0.2, 1.57)) - vec2(min(0.36, u_gap), 0.45);
+    float inside = smoothstep(0.03, -0.03, max(across.x, across.y));
+    float bars = smoothstep(0.012, 0.035, min(abs(pane.x - 0.2), abs(pane.y - 1.565)));
+    c += v_color * u_sun * inside * bars * max(n.y, 0.0) * step(0.1, away);
+
     bool floor_here = n.y > 0.9 && v_position.y < 0.02;
     if (floor_here) {
         // Shade where the floor meets the wall, under her, and under the table.
@@ -470,6 +523,9 @@ void main() {
     } else if (abs(n.y) < 0.5) {
         c *= 0.82 + 0.18 * smoothstep(0.0, 0.5, v_position.y);
     }
+    // The brightest parts level off instead of turning flat white.
+    vec3 over = max(c - 0.8, 0.0);
+    c = min(c, 0.8) + 0.2 * (1.0 - exp(-over / 0.2));
     o_color = vec4(mix(c, v_color, v_glow), 1.0);
 }
 "#;
@@ -509,13 +565,16 @@ impl Room {
             gl.use_program(Some(self.program));
             let loc = |name| gl.get_uniform_location(self.program, name);
             gl.uniform_matrix_4_f32_slice(loc("u_view_proj").as_ref(), false, &view_proj.to_cols_array());
-            gl.uniform_3_f32_slice(loc("u_light").as_ref(), &state.light());
-            gl.uniform_1_f32(loc("u_lamp").as_ref(), if state.lamp { 1.0 } else { 0.0 });
+            gl.uniform_3_f32_slice(loc("u_light").as_ref(), &state.light().to_array());
+            gl.uniform_1_f32(loc("u_lamp").as_ref(), state.lamp_glow());
             gl.uniform_3_f32_slice(loc("u_lamp_at").as_ref(), &LAMP.to_array());
-            let day = state.daylight();
-            let dusk = !(7.0..17.0).contains(&state.hour) && (5.5..19.0).contains(&state.hour);
-            let sky = if dusk { Vec3::new(1.0, 0.62, 0.42) } else { Vec3::new(0.35, 0.45, 0.8).lerp(Vec3::new(1.0, 0.96, 0.88), day) };
-            gl.uniform_3_f32_slice(loc("u_sky").as_ref(), &(sky * (0.25 + 0.75 * day)).to_array());
+            gl.uniform_3_f32_slice(loc("u_sky").as_ref(), &state.window_light().to_array());
+            let sunshine = Vec3::new(1.0, 0.93, 0.76).lerp(Vec3::new(1.0, 0.6, 0.36), state.dusk());
+            let sunshine = sunshine * 0.34 * state.sun() * render::clouds(state.time);
+            gl.uniform_3_f32_slice(loc("u_sun").as_ref(), &sunshine.to_array());
+            gl.uniform_3_f32_slice(loc("u_sun_from").as_ref(), &state.sun_direction().to_array());
+            // Half the width left open between the curtains.
+            gl.uniform_1_f32(loc("u_gap").as_ref(), 0.05 + 0.31 * state.curtains);
             gl.uniform_3_f32_slice(loc("u_feet").as_ref(), &state.feet.to_array());
             gl.uniform_1_f32(loc("u_table").as_ref(), if state.chess.is_some() { 1.0 } else { 0.0 });
             gl.bind_vertex_array(Some(self.vao));

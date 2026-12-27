@@ -14,17 +14,22 @@ mod render;
 mod room;
 mod sarvam;
 mod scene;
+mod shell;
 mod spring;
 mod store;
 mod takeover;
 mod vrm;
 mod weather;
+mod web;
 
 use eframe::egui;
 use std::path::PathBuf;
 
+/// The window title; her window is also found by it.
+pub const APP_NAME: &str = "VRTalk - Assistant from Ume";
+
 fn main() -> eframe::Result {
-    let mut options = app::Options { ask_screen: false, takeover: false, chess: None, close: false, dark: false, snapshot: None, outfit: None, zoom: None, gesture: None, panel: false, say: Vec::new(), posture: None, scene: None, yaw: 0.0, frames: 30 };
+    let mut options = app::Options { art: false, hour: None, ask_screen: false, takeover: false, chess: None, close: false, dark: false, snapshot: None, outfit: None, zoom: None, gesture: None, panel: false, say: Vec::new(), posture: None, scene: None, yaw: 0.0, frames: 30 };
     // Command-line switches are for checking the rendering during development only.
     let mut args = std::env::args_os().skip(if cfg!(debug_assertions) { 1 } else { usize::MAX });
     while let Some(arg) = args.next() {
@@ -37,11 +42,13 @@ fn main() -> eframe::Result {
             Some("--scene") => options.scene = args.next().and_then(|a| a.into_string().ok()),
             Some("--yaw") => options.yaw = args.next().and_then(|a| a.to_str()?.parse().ok()).unwrap_or(0.0),
             Some("--frames") => options.frames = args.next().and_then(|a| a.to_str()?.parse().ok()).unwrap_or(30),
+            Some("--art") => options.art = true,
             Some("--panel") => options.panel = true,
             Some("--close") => options.close = true,
             Some("--takeover") => options.takeover = true,
             Some("--ask-screen") => options.ask_screen = true,
             Some("--chess") => options.chess = args.next().and_then(|a| a.into_string().ok()),
+            Some("--hour") => options.hour = args.next().and_then(|a| a.to_str()?.parse().ok()),
             Some("--dark") => options.dark = true,
             Some("--zoom") => options.zoom = args.next().and_then(|a| a.to_str()?.parse().ok()),
             _ => {}
@@ -50,8 +57,9 @@ fn main() -> eframe::Result {
 
     let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("VRTalk")
-            .with_inner_size([400.0, 680.0])
+            .with_title(APP_NAME)
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default())
+            .with_inner_size(if options.art { [986.0, 624.0] } else { [400.0, 680.0] })
             .with_resizable(false)
             .with_maximize_button(false),
         depth_buffer: 24,

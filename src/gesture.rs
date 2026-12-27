@@ -19,6 +19,8 @@ pub struct Arm {
     pub curl: f32,
     /// Curl of the index finger, for pointing.
     pub index: f32,
+    /// Curl of the middle finger, for a peace sign.
+    pub middle: f32,
 }
 
 impl Arm {
@@ -30,6 +32,7 @@ impl Arm {
             palm: self.palm.lerp(to.palm, t),
             curl: self.curl + (to.curl - self.curl) * t,
             index: self.index + (to.index - self.index) * t,
+            middle: self.middle + (to.middle - self.middle) * t,
         }
     }
 }
@@ -42,17 +45,22 @@ pub struct Pose {
     pub head: Vec3,
     /// Forward lean of the upper body.
     pub lean: f32,
+    /// Sideways lean of the upper body.
+    pub tilt: f32,
     pub blush: f32,
 }
 
 /// (expression name, weight)
 pub type Face = &'static [(&'static str, f32)];
 
-pub const GESTURES: [&str; 23] = [
+pub const GESTURES: [&str; 24] = [
     "neutral", "happy", "shy", "pleading", "wave", "thinking", "excited", "surprised", "sad", "angry", "relaxed",
     "laughing", "crying", "wink", "love", "embarrassed", "pout", "sleepy", "proud", "confused", "scared",
-    "determined", "curious",
+    "determined", "curious", "whisper",
 ];
+
+/// Only for the picture on the installer; she does not know of it in conversation.
+pub const SETUP: &str = "setup";
 
 /// How long she holds a gesture before returning to rest.
 pub const HOLD_SECONDS: f32 = 6.0;
@@ -62,7 +70,7 @@ const fn v(x: f32, y: f32, z: f32) -> Vec3 {
 }
 
 const fn arm(hand: Vec3, elbow: Vec3, fingers: Vec3, palm: Vec3, curl: f32) -> Arm {
-    Arm { hand, elbow, fingers, palm, curl, index: curl }
+    Arm { hand, elbow, fingers, palm, curl, index: curl, middle: curl }
 }
 
 const REST: Arm = arm(v(0.27, -0.95, 0.04), v(0.5, 0.0, -1.0), v(0.12, -1.0, 0.05), v(-1.0, 0.0, 0.0), 0.18);
@@ -103,13 +111,15 @@ pub fn face(name: &str) -> Face {
         "scared" => &[("Fcl_EYE_Surprised", 0.9), ("Fcl_BRW_Sorrow", 1.0), ("ih", 0.35)],
         "determined" => &[("Fcl_BRW_Angry", 0.7), ("Fcl_MTH_Up", 0.6)],
         "curious" => &[("Fcl_BRW_Surprised", 0.6), ("Fcl_EYE_Surprised", 0.25), ("Fcl_MTH_Fun", 0.35)],
+        "whisper" => &[("blink", 0.3), ("Fcl_MTH_Fun", 0.8), ("Fcl_BRW_Fun", 0.5), ("aa", 0.12)],
+        SETUP => &[("Fcl_EYE_Close_L", 1.0), ("Fcl_MTH_Joy", 0.55), ("Fcl_BRW_Fun", 0.8)],
         _ => &[],
     }
 }
 
 /// The body pose for a mood. `time` animates the moving ones.
 pub fn pose(name: &str, time: f32) -> Pose {
-    let mut p = Pose { left: REST, right: REST, head: Vec3::ZERO, lean: 0.0, blush: 0.0 };
+    let mut p = Pose { left: REST, right: REST, head: Vec3::ZERO, lean: 0.0, tilt: 0.0, blush: 0.0 };
     let both = |p: &mut Pose, a: Arm| {
         p.left = a;
         p.right = a;
@@ -145,8 +155,9 @@ pub fn pose(name: &str, time: f32) -> Pose {
             p.head = v(0.0, 0.0, -0.08);
         }
         "thinking" => {
-            p.right = arm(v(-0.24, 0.02, 0.44), v(0.3, -1.0, 0.1), v(-0.4, 1.0, -0.1), v(-0.3, 0.0, -1.0), 0.85);
-            p.right.index = 0.05;
+            // A crooked finger resting on the chin, below the lips.
+            p.right = arm(v(-0.2, -0.03, 0.42), v(0.3, -1.0, 0.1), v(-0.35, 1.0, -0.1), v(-0.3, 0.0, -1.0), 0.85);
+            p.right.index = 0.35;
             p.left = arm(v(-0.42, -0.55, 0.42), v(1.0, -0.4, -0.3), v(-1.0, 0.1, 0.1), v(0.0, 0.0, -1.0), 0.2);
             p.head = v(-0.08, 0.16, 0.12);
         }
@@ -187,6 +198,16 @@ pub fn pose(name: &str, time: f32) -> Pose {
             both(&mut p, arm(v(-0.12 + rub, 0.15, 0.45), v(0.4, -1.0, 0.0), v(-0.2, 1.0, 0.0), v(0.0, 0.0, -1.0), 0.75));
             p.head = v(0.26, 0.0, 0.04);
             p.lean = 0.07;
+        }
+        SETUP => {
+            // A peace sign beside her eye, the other hand on her hip, leaning in.
+            p.right = arm(v(0.13, 0.2, 0.36), v(0.25, -1.0, 0.1), v(0.12, 1.0, 0.0), v(0.0, 0.1, 1.0), 1.0);
+            (p.right.index, p.right.middle) = (0.0, 0.0);
+            p.left = arm(v(0.1, -0.66, 0.08), v(1.0, 0.1, -0.5), v(-0.7, -0.5, 0.2), v(-1.0, 0.0, 0.0), 0.5);
+            p.head = v(0.0, -0.1, 0.2);
+            p.lean = 0.12;
+            p.tilt = 0.09;
+            p.blush = 0.5;
         }
         "wink" => {
             p.right = arm(v(0.12, 0.05, 0.42), v(0.6, -1.0, 0.0), v(0.1, 1.0, 0.0), v(0.0, 0.0, 1.0), 0.9);
@@ -244,6 +265,15 @@ pub fn pose(name: &str, time: f32) -> Pose {
             both(&mut p, arm(v(-0.1, -0.85, -0.3), v(0.7, 0.0, -1.0), v(-0.5, -0.8, -0.2), v(0.0, 0.0, -1.0), 0.3));
             p.head = v(-0.14, 0.0, 0.18);
             p.lean = 0.2;
+        }
+        "whisper" => {
+            // Bending in with a secret: one hand cupped beside the mouth, the other on her thigh.
+            p.right = arm(v(-0.1, 0.16, 0.45), v(0.7, -1.0, 0.0), v(-0.15, 1.0, 0.05), v(-0.9, 0.0, 0.3), 0.15);
+            p.left = arm(v(-0.16, -0.84, 0.34), v(0.8, 0.0, -0.6), v(-0.4, -0.9, 0.2), v(0.0, -0.2, -1.0), 0.2);
+            p.head = v(-0.28, 0.08, -0.22 + (time * 1.6).sin() * 0.02);
+            p.lean = 0.42;
+            p.tilt = -0.18;
+            p.blush = 0.4;
         }
         _ => {}
     }

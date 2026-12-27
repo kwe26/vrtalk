@@ -5,7 +5,7 @@
 use crate::audio::{MAX_RECORD_SECONDS, Playback, Recorder, chime};
 use crate::avatar::{Animator, Vertex};
 use crate::brain::{self, Brain, Event, Prompt, Request, Settings, Tagged};
-use crate::gesture::{GESTURES, HOLD_SECONDS, POSTURES, seated};
+use crate::gesture::{GESTURES, HOLD_SECONDS, POSTURES, seated, SETUP};
 use crate::render::{self, Blush, Lighting, Renderer};
 use crate::room::{self, Room};
 use crate::store::{self, Store};
@@ -59,6 +59,10 @@ pub struct Options {
     pub takeover: bool,
     /// Camera at her face.
     pub close: bool,
+    /// The wide picture for the installer: no controls, and her on the left from the waist up.
+    pub art: bool,
+    /// Time of day in hours.
+    pub hour: Option<f32>,
     /// Lamp off and curtains drawn.
     pub dark: bool,
     /// Moves to lay out on the chess board, e.g. "e2e4,e7e5"; a lone square picks that piece up.
@@ -139,6 +143,12 @@ pub struct App {
     store: Arc<Mutex<Store>>,
     room: Option<Arc<Room>>,
     lamp: bool,
+    /// The lamp fading up or down, 0..1.
+    lamp_glow: f32,
+    /// Only set by development snapshots: draw the installer's picture.
+    art: bool,
+    /// Only set by development snapshots: the time of day to show.
+    forced_hour: Option<f32>,
     curtains_open: bool,
     /// How far the curtains have slid, 0..1.
     curtains: f32,
@@ -366,6 +376,9 @@ impl App {
             store: Arc::new(Mutex::new(store)),
             room: None,
             lamp: !options.dark,
+            lamp_glow: if options.dark { 0.0 } else { 1.0 },
+            art: options.art,
+            forced_hour: options.hour,
             curtains_open: !options.dark,
             curtains: if options.dark { 0.0 } else { 1.0 },
             close_up: options.close,
@@ -417,7 +430,7 @@ impl App {
         // Starting a game resets the camera; a snapshot may still ask for her face.
         app.close_up = options.close;
         if let Some(name) = &options.gesture {
-            app.set_mood(GESTURES.iter().copied().find(|g| g == name).unwrap_or("neutral"));
+            app.set_mood(GESTURES.iter().copied().chain([SETUP]).find(|g| g == name).unwrap_or("neutral"));
         }
         // Connect straight away with the saved key; without one there is nothing to do but add it.
         if app.snapshot.is_none() {
@@ -708,7 +721,7 @@ impl App {
                 Event::Audio(wav) => {
                     // Never talk over the user while the microphone is open.
                     if self.recorder.is_none() && self.panel.is_none() {
-                        match Playback::start(&wav) {
+                        match Playback::start_at(&wav, if self.mood == "whisper" { 0.45 } else { 1.0 }) {
                             Ok(p) => self.playback = Some(p),
                             Err(e) => self.error = Some(format!("Speaker: {e:#}")),
                         }
@@ -842,6 +855,11 @@ impl App {
         }
     }
 
+    fn hour(&self) -> f32 {
+        let now = Local::now();
+        self.forced_hour.unwrap_or(now.hour() as f32 + now.minute() as f32 / 60.0)
+    }
+
     fn draw_avatar(&mut self, ui: &mut egui::Ui) {
         // Only the chess board reacts to the mouse.
         let sense = if self.chess.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
@@ -856,12 +874,16 @@ impl App {
         let time = now.duration_since(self.started).as_secs_f32();
         let voice = self.playback.as_ref().map_or(0.0, Playback::level);
         self.curtains += ((if self.curtains_open { 1.0 } else { 0.0 }) - self.curtains) * (dt * 2.5).min(1.0);
+        self.lamp_glow += ((if self.lamp { 1.0 } else { 0.0 }) - self.lamp_glow) * (dt * 3.0).min(1.0);
+        let hour = self.hour();
         let study = self.scene == Scene::Study;
+        // A secret is told close up.
+        let near = self.close_up || self.mood == "whisper";
         let listening = self.recorder.is_some();
         let speaking = self.playback.is_some();
         let playing = self.chess.is_some();
         // At the table the camera is on her face after a move, or when she brings it closer.
-        let on_face = playing && (self.close_up || self.watching.is_some_and(|at| at.elapsed().as_secs_f32() > LOOK_AFTER));
+        let on_face = playing && (near || self.watching.is_some_and(|at| at.elapsed().as_secs_f32() > LOOK_AFTER));
         let Some(avatar) = &mut self.avatar else { return };
 
         let h = avatar.height;
@@ -890,12 +912,13 @@ impl App {
 
         // The camera glides between her whole figure and her face, as she chooses.
         let place = avatar.animator.place;
-        let (target, zoom) = if self.close_up || on_face {
+        let (target, zoom) = if near || on_face {
             (face, if playing { 2.3 } else { 2.1 })
         } else {
             let middle = if seated(self.posture) && study { 0.41 } else { 0.44 };
             (Vec3::new(place.x * 0.6, h * middle, place.z * 0.6), if study { 0.74 } else { 0.82 })
         };
+        let (target, zoom) = if self.art { (Vec3::new(0.0, h * 0.83, 0.0), 1.62) } else { (target, zoom) };
         let ease = if self.snapshot.is_some() { 0.5 } else { (dt * 2.5).min(1.0) };
         self.zoom += (self.forced_zoom.unwrap_or(zoom) - self.zoom) * ease;
         let fov = 30f32.to_radians();
@@ -906,7 +929,7 @@ impl App {
         } else {
             let distance = h * 0.56 / (fov * 0.5).tan() / self.zoom;
             // In the study she is seen from a little above, which shows the depth of the room.
-            let raise = if study && !self.close_up && !on_face { 0.13 } else { 0.0 };
+            let raise = if study && !near && !on_face { 0.13 } else { 0.0 };
             (target, target + Vec3::new(self.yaw.sin(), raise, self.yaw.cos()).normalize() * distance)
         };
         self.camera = self.camera.lerp(target, ease);
@@ -914,7 +937,8 @@ impl App {
         let aspect = (rect.width() / composed).max(0.1);
         // Squeeze that picture into the upper part of the window, which shows more floor beneath.
         let part = composed / rect.height().max(1.0);
-        let lift = Mat4::from_translation(Vec3::new(0.0, 1.0 - part, 0.0)) * Mat4::from_scale(Vec3::new(1.0, part, 1.0));
+        let aside = if self.art { -0.61 } else { 0.0 };
+        let lift = Mat4::from_translation(Vec3::new(aside, 1.0 - part, 0.0)) * Mat4::from_scale(Vec3::new(1.0, part, 1.0));
         let view_proj = lift * proj::perspective(fov, aspect, 0.05, 50.0) * look_at_mat4(self.eye, self.camera, Vec3::Y);
         let room_view = view_proj * Mat4::from_scale(Vec3::splat(s));
 
@@ -944,7 +968,7 @@ impl App {
 
         // Put the scenery's ground where her feet are on screen.
         let floor = view_proj.project_point3(Vec3::ZERO);
-        let feet = rect.center().y - floor.y * rect.height() * 0.5;
+        let feet = if self.art { rect.bottom() } else { rect.center().y - floor.y * rect.height() * 0.5 };
         scene::paint(ui.painter(), rect, feet, time, self.scene);
 
         let book = match (bone("leftHand"), bone("rightHand")) {
@@ -955,12 +979,12 @@ impl App {
             }
             _ => None,
         };
-        let clock = Local::now();
         let state = room::State {
-            lamp: self.lamp,
+            lamp: self.lamp_glow,
+            time,
             curtains: self.curtains,
             feet: place / s,
-            hour: clock.hour() as f32 + clock.minute() as f32 / 60.0,
+            hour,
             seat: avatar.seat,
             book,
             desk: false,
@@ -979,21 +1003,7 @@ impl App {
                 }
             }),
         };
-        // Her key light comes from the viewer's side and a little above, so her face is never
-        // in its own shadow; in the study the lamp also edges her hair and shoulder.
-        let lighting = if study {
-            let towards_viewer = (self.eye - self.camera).normalize();
-            let lamp = (room::LAMP * s - face).normalize();
-            Lighting {
-                tint: state.light().into(),
-                key: (towards_viewer + Vec3::new(-0.3, 0.45, 0.0)).normalize(),
-                eye: self.eye,
-                rim: if self.lamp { Vec3::new(0.3, 0.19, 0.09) } else { Vec3::new(0.05, 0.07, 0.14) },
-                rim_from: lamp,
-            }
-        } else {
-            Lighting::daylight()
-        };
+        let lighting = if study { state.lighting(self.eye, self.camera, s) } else { Lighting::daylight(self.eye, s, time) };
 
         let room = self.room.clone().filter(|_| study);
         let renderer = avatar.renderer.clone();
@@ -1019,6 +1029,7 @@ impl App {
         let dt = if self.snapshot.is_some() { 0.1 } else { now.duration_since(self.last_frame).as_secs_f32().min(0.1) };
         self.last_frame = now;
         let time = now.duration_since(self.started).as_secs_f32();
+        let hour = self.hour();
         let Some(avatar) = &mut self.avatar else { return };
         let s = avatar.height / 1.6;
         avatar.animator.place_at(Vec3::ZERO);
@@ -1031,24 +1042,18 @@ impl App {
         let aspect = rect.width() / rect.height().max(1.0);
         let view_proj = proj::perspective(30f32.to_radians(), aspect, 0.05, 50.0) * look_at_mat4(eye, target, Vec3::Y);
         let room_view = view_proj * Mat4::from_scale(Vec3::splat(s));
-        let clock = Local::now();
         let state = room::State {
-            lamp: self.lamp,
+            lamp: self.lamp_glow,
+            time,
             curtains: self.curtains,
             feet: Vec3::ZERO,
-            hour: clock.hour() as f32 + clock.minute() as f32 / 60.0,
+            hour,
             seat: avatar.seat,
             book: None,
             desk: true,
             chess: None,
         };
-        let lighting = Lighting {
-            tint: state.light().into(),
-            key: Vec3::new(0.1, 0.45, 0.9).normalize(),
-            eye,
-            rim: if self.lamp { Vec3::new(0.3, 0.19, 0.09) } else { Vec3::new(0.05, 0.07, 0.14) },
-            rim_from: (room::LAMP * s - target).normalize(),
-        };
+        let lighting = state.lighting(eye, target, s);
         let (room, renderer, vertices) = (self.room.clone(), avatar.renderer.clone(), avatar.vertices.clone());
         let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
@@ -1376,7 +1381,7 @@ impl App {
                     card(14).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                         ui.label(RichText::new("Can I use your screen?").strong());
                         ui.label(
-                            RichText::new("Screenshots go to Sarvam. I ask before anything risky. Esc stops me.")
+                            RichText::new("I can click, type and run commands; screenshots go to Sarvam. Esc stops me.")
                                 .size(11.0)
                                 .color(MUTED),
                         );
@@ -1482,10 +1487,12 @@ impl eframe::App for App {
             .frame(Frame::new().fill(Color32::WHITE))
             .show(ui, |ui| self.draw_avatar(ui));
         let ctx = ui.ctx().clone();
-        self.floating_chat(&ctx);
-        self.chess_bar(&ctx);
-        self.settings_card(&ctx);
-        self.toggle_button(&ctx);
+        if !self.art {
+            self.floating_chat(&ctx);
+            self.chess_bar(&ctx);
+            self.settings_card(&ctx);
+            self.toggle_button(&ctx);
+        }
 
         self.handle_snapshot(&ctx);
         // About 30 fps is plenty for idle animation and lip sync.

@@ -126,7 +126,7 @@ impl Panel {
         self.playback = None;
         self.closing = Some(3);
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title("VRTalk".into()));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(crate::APP_NAME.into()));
     }
 
     fn tell(&mut self, message: ToHer) {
@@ -276,8 +276,13 @@ impl Panel {
                     }
                     if let Some(what) = self.ask.clone() {
                         card(12).inner_margin(Margin::same(10)).show(ui, |ui| {
-                            ui.label(RichText::new(what).color(INK).strong());
-                            ui.label(RichText::new("The pointer shows where.").size(11.0).color(MUTED));
+                            let command = what.starts_with("Run this command");
+                            let text = RichText::new(&what).color(INK).strong();
+                            egui::ScrollArea::vertical().id_salt("ask").max_height(90.0).show(ui, |ui| {
+                                ui.add(egui::Label::new(if command { text.monospace().size(12.0) } else { text }).wrap());
+                            });
+                            let hint = if command { "Read it all before you allow it." } else { "The pointer shows where." };
+                            ui.label(RichText::new(hint).size(11.0).color(MUTED));
                             ui.horizontal(|ui| {
                                 let answer = if chip(ui, true, "Allow") {
                                     Some(true)

@@ -232,6 +232,7 @@ impl Animator {
             right: self.current.right.mix(goal.right, t),
             head: self.current.head.lerp(goal.head, t),
             lean: ease(self.current.lean, goal.lean),
+            tilt: ease(self.current.tilt, goal.tilt),
             blush: ease(self.current.blush, goal.blush),
         };
     }
@@ -282,10 +283,24 @@ impl Animator {
         let along_arm = (wrist - elbow).normalize();
         let hinge = along_arm.cross(Vec3::NEG_Y).normalize_or(Vec3::Z);
         for finger in FINGERS {
-            let curl = if finger == "Index" { arm.index } else { arm.curl };
+            let curl = match finger {
+                "Index" => arm.index,
+                "Middle" => arm.middle,
+                _ => arm.curl,
+            };
             for joint in ["Proximal", "Intermediate", "Distal"] {
                 if let Some(n) = bone(&format!("{finger}{joint}")) {
-                    delta.insert(n, Quat::from_axis_angle(hinge, curl * 1.35));
+                    let mut turn = Quat::from_axis_angle(hinge, curl * 1.35);
+                    // Two raised fingers beside a closed hand spread into a V.
+                    if joint == "Proximal" && arm.curl - arm.index.max(arm.middle) > 0.8 {
+                        let spread = match finger {
+                            "Index" => 0.26,
+                            "Middle" => -0.22,
+                            _ => 0.0,
+                        };
+                        turn = Quat::from_axis_angle(Vec3::Y, spread * along_arm.cross(front * Vec3::Z).y.signum()) * turn;
+                    }
+                    delta.insert(n, turn);
                 }
             }
         }
@@ -355,7 +370,7 @@ impl Animator {
             }
         };
         turn("chest", Quat::from_rotation_x((time * 1.8).sin() * 0.012));
-        turn("spine", Quat::from_rotation_x(p.lean + self.body.lean) * Quat::from_rotation_z((time * 0.5).sin() * 0.01));
+        turn("spine", Quat::from_rotation_x(p.lean + self.body.lean) * Quat::from_rotation_z(p.tilt + (time * 0.5).sin() * 0.01));
         let pitch = p.head.x;
         let yaw = p.head.y + (time * 0.37).sin() * 0.05;
         let roll = p.head.z + (time * 0.53).sin() * 0.02;

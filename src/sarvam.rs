@@ -76,6 +76,7 @@ impl Style {
             "surprised" | "scared" => (1.1, 0.8),
             "sad" | "crying" => (0.86, 0.5),
             "sleepy" => (0.8, 0.4),
+            "whisper" => (0.86, 0.35),
             "shy" | "love" | "embarrassed" | "pleading" => (0.92, 0.65),
             "angry" | "pout" | "determined" => (1.02, 0.7),
             "thinking" | "confused" | "relaxed" => (0.92, 0.5),
@@ -85,7 +86,7 @@ impl Style {
             _ if report => 0.0,
             "excited" | "laughing" | "surprised" | "scared" => 0.08,
             "happy" | "wave" | "wink" | "curious" => 0.04,
-            "sad" | "crying" | "sleepy" => -0.08,
+            "sad" | "crying" | "sleepy" | "whisper" => -0.08,
             _ => 0.0,
         };
         Style { pace, temperature, pitch }
