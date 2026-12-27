@@ -1,4 +1,5 @@
 <p align="center">
+  <img src="screenshots/titlebar.png" width="100%" alt="VRTalk - Talk with Ume">
   <img src="screenshots/headerimg.png" width="100%" alt="VRTalk: the avatar in a trench coat by a lake at sunset">
 </p>
 

@@ -76,30 +76,6 @@ pub struct Options {
     pub frames: u32,
 }
 
-/// A plain agreement, in any of her languages; a longer sentence is not taken as one.
-fn is_yes(text: &str) -> bool {
-    let plain: String = text.to_lowercase().chars().filter(|c| !".,!?।'".contains(*c)).collect();
-    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    [
-        "yes", "yeah", "yep", "yes please", "sure", "ok", "okay", "go ahead", "yes go ahead", "you can", "yes you can",
-        "sure go ahead", "allow", "do it", "haan", "haan karo", "हाँ", "हां", "जी हां", "ठीक है", "ହଁ", "ଠିକ ଅଛି", "ଠିକ୍ ଅଛି",
-    ]
-    .contains(&plain.as_str())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn only_a_plain_yes_gives_the_screen() {
-        for yes in ["Yes!", "  go   ahead.", "हाँ।", "ହଁ", "Sure, go ahead"] {
-            assert!(super::is_yes(yes), "{yes}");
-        }
-        for no in ["no", "yes but not now", "what is ok?", "don't", ""] {
-            assert!(!super::is_yes(no), "{no}");
-        }
-    }
-}
-
 struct Avatar {
     model: Model,
     animator: Animator,
@@ -533,6 +509,7 @@ impl App {
             lamp: self.lamp,
             curtains_open: self.curtains_open,
             close_up: self.close_up,
+            screen_asked: self.screen_asked,
             chess: self.chess.as_ref().map(|g| g.result.map_or_else(|| g.turn().description, |r| format!("It is over: {r}."))),
         }
     }
@@ -591,7 +568,7 @@ impl App {
     /// The user's words while she is waiting to hear whether she may use the screen; true if
     /// they agreed. Anything else leaves it refused.
     fn answered_screen(&mut self, text: &str) -> bool {
-        let agreed = std::mem::take(&mut self.screen_asked) && is_yes(text);
+        let agreed = std::mem::take(&mut self.screen_asked) && brain::is_yes(text);
         self.screen_granted |= agreed;
         agreed
     }
@@ -1073,9 +1050,11 @@ impl App {
             .iter()
             .map(|(mine, text)| serde_json::json!({"role": if *mine { "user" } else { "assistant" }, "content": text}))
             .collect();
-        if !done.is_empty() {
-            let content = format!("(While using the screen I did: {}.)", done.join("; "));
-            turns.push(serde_json::json!({"role": "assistant", "content": content}));
+        // Said by the app, not by her, so that she neither copies it nor believes she still has it.
+        if !turns.is_empty() || !done.is_empty() {
+            let did = if done.is_empty() { "you did nothing on it".to_string() } else { format!("you did: {}", done.join("; ")) };
+            let content = format!("(App note: you had the user's screen for a while and {did}. That has ended; you no longer have it.)");
+            turns.push(serde_json::json!({"role": "user", "content": content}));
         }
         self.chat.extend(lines.into_iter().map(|(mine, text)| Line { mine, text }));
         let settings = self.settings_now();
