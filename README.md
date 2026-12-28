@@ -93,9 +93,11 @@ typed messages an hour. Voice, her replies, chess and her steps on the screen ar
 - Type in the floating bar, or press the mic, speak, and press stop (29 seconds at most). The spoken
   language is detected, whichever language she is set to answer in.
 - Her words appear on screen only after she has finished saying them.
-- Settings: language (English, Hindi, Odia), spoken replies, whether she starts chats.
-- **Voice**: always Ritu on `bulbul:v4-flash`, in all three languages. If Sarvam refuses that for
-  Odia, her `bulbul:v3` voice is used instead.
+- Settings: language, spoken replies, whether she starts chats.
+- **Languages**: English, Hindi, Bengali, Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil
+  and Telugu. The buttons and settings are in English.
+- **Voice**: always Ritu on `bulbul:v4-flash`, in every language. If Sarvam refuses that for one other
+  than English or Hindi, her `bulbul:v3` voice is used instead.
 - **Chess**: ask to play, or use settings. Click your white piece, then a marked square. She picks
   her own moves from the legal ones; if she answers in a way the app cannot read
   three times, press **Ask her to move**. The square a click would choose is lit. Your pawns always promote to queens. Games are not kept after closing the app.

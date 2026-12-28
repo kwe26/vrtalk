@@ -46,7 +46,10 @@ import org.json.JSONObject;
 public final class MainActivity extends Activity {
     private static final int ACCENT = 0xFF6C5CE7, INK = 0xFF202128, MUTED = 0xFF7A7C8A, SOFT = 0xFFF3F3F7, DANGER = 0xFFD64045;
     private static final int ASK_MIC = 1, ASK_ALARMS = 2;
-    private static final String[][] LANGUAGES = {{"en-IN", "English"}, {"hi-IN", "हिन्दी"}, {"od-IN", "ଓଡ଼ିଆ"}};
+    private static final String[][] LANGUAGES = {
+        {"en-IN", "English"}, {"hi-IN", "हिन्दी"}, {"bn-IN", "বাংলা"}, {"gu-IN", "ગુજરાતી"}, {"kn-IN", "ಕನ್ನಡ"}, {"ml-IN", "മലയാളം"},
+        {"mr-IN", "मराठी"}, {"od-IN", "ଓଡ଼ିଆ"}, {"pa-IN", "ਪੰਜਾਬੀ"}, {"ta-IN", "தமிழ்"}, {"te-IN", "తెలుగు"},
+    };
     private static final long BUBBLE_MS = 25_000;
     private static final int BUBBLES = 4;
     /** Drawing more than this many pixels across costs battery and shows little. */

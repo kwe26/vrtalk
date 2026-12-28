@@ -196,7 +196,7 @@ pub struct App {
 }
 
 fn install_fonts(ctx: &egui::Context) {
-    // Nirmala UI ships with Windows and covers both Devanagari and Odia.
+    // Nirmala UI ships with Windows and covers the scripts of all her Indian languages.
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let Some(bytes) = ["Nirmala.ttc", "Nirmala.ttf"]
         .iter()
@@ -1407,7 +1407,7 @@ impl App {
         }
 
         heading(ui, "LANGUAGE");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for l in Language::ALL {
                 if chip(ui, self.language == l, l.label()) && self.language != l {
                     self.language = l;

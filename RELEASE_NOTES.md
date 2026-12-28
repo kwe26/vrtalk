@@ -1,3 +1,20 @@
+# VRTalk 0.1.3 - Ume speaks 11 languages
+
+**Eight new languages, on Windows and Android:** Bengali, Gujarati, Kannada, Malayalam, Marathi, Punjabi,
+Tamil and Telugu join English, Hindi and Odia.
+
+- **The same voice in every language:** always Ritu, on Bulbul v4 Flash.
+- **Speak or type in any of them.** Pick the one Ume answers in during the setup or in settings.
+- **"Can I use your screen?"** and your spoken "yes" work in every language too.
+
+The buttons and settings are still in English. Do you speak one of these languages and notice something odd?
+Please [tell us](https://github.com/kwe26/vrtalk/issues).
+
+To update, run `VRTalk-Setup-0.1.3.msi` on Windows, or open `VRTalk-0.1.3.apk` on Android. Your key, notes
+and memories are kept.
+
+---
+
 # VRTalk 0.1.2 - Ume on your phone
 
 **New: an Android app.** Ume with typed chat, voice, all four outfits, chess, notes, alarms and memory, for

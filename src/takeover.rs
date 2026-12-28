@@ -225,17 +225,27 @@ pub const GUARDED: &str = " (the user is asked about every touch here)";
 pub const PHONE_KEYS: [&str; 5] = ["back", "home", "recents", "notifications", "enter"];
 
 /// Buttons that do something for good on a phone, as whole words.
-const RISKY_ON_PHONE: [&str; 33] = [
+const RISKY_ON_PHONE: &[&str] = &[
     "send", "delete", "erase", "remove", "uninstall", "install", "update", "buy", "pay", "purchase", "checkout", "transfer", "upi",
-    "allow", "block", "report", "publish", "call", "dial", "reset", "logout", "भेजें", "हटाएं", "हटाएँ", "मिटाएं", "भुगतान", "खरीदें",
-    "कॉल", "अनुमति", "ପଠାନ୍ତୁ", "ହଟାନ୍ତୁ", "କିଣନ୍ତୁ", "କଲ",
+    "allow", "block", "report", "publish", "call", "dial", "reset", "logout",
+    "भेजें", "हटाएं", "हटाएँ", "मिटाएं", "भुगतान", "खरीदें", "कॉल", "अनुमति", "इंस्टॉल",
+    "पाठवा", "हटवा", "डिलीट", "खरेदी", "परवानगी", "अनुमती", "इन्स्टॉल",
+    "পাঠান", "মুছুন", "মুছে", "পেমেন্ট", "কিনুন", "কল", "অনুমতি", "ইনস্টল",
+    "મોકલો", "ડિલીટ", "કાઢી", "ચૂકવો", "ખરીદો", "કૉલ", "કોલ", "મંજૂરી", "ઇન્સ્ટૉલ", "ઇન્સ્ટોલ",
+    "ಕಳುಹಿಸಿ", "ಅಳಿಸಿ", "ಅಳಿಸು", "ಪಾವತಿಸಿ", "ಖರೀದಿಸಿ", "ಕರೆ", "ಅನುಮತಿಸಿ", "ಅನುಮತಿ", "ಇನ್ಸ್ಟಾಲ್", "ಸ್ಥಾಪಿಸಿ",
+    "അയയ്ക്കുക", "അയക്കുക", "ഇല്ലാതാക്കുക", "ഇല്ലാതാക്കൂ", "വാങ്ങുക", "വിളിക്കുക", "കോൾ", "അനുവദിക്കുക", "ഇൻസ്റ്റാൾ",
+    "ପଠାନ୍ତୁ", "ହଟାନ୍ତୁ", "ଡିଲିଟ", "କିଣନ୍ତୁ", "କଲ", "ଅନୁମତି",
+    "ਭੇਜੋ", "ਮਿਟਾਓ", "ਹਟਾਓ", "ਭੁਗਤਾਨ", "ਖਰੀਦੋ", "ਕਾਲ", "ਇਜਾਜ਼ਤ", "ਸਥਾਪਤ", "ਇੰਸਟਾਲ",
+    "அனுப்பு", "அனுப்புக", "நீக்கு", "செலுத்து", "வாங்கு", "அழை", "அனுமதி", "நிறுவு", "நிறுவுக",
+    "పంపు", "పంపండి", "తొలగించు", "తొలగించండి", "చెల్లించండి", "కొనండి", "కాల్", "అనుమతించు", "అనుమతించండి", "ఇన్స్టాల్",
 ];
 const RISKY_PHRASES: [&str; 7] = ["place order", "order now", "log out", "sign out", "factory reset", "while using the app", "only this time"];
 
 /// Whether a touch on this should be put to the user whatever she thinks. A button says what it does in
 /// a few words; the longer names are chats, videos and the like, which only open.
 fn risky_on_phone(label: &str) -> bool {
-    let label = label.trim().to_lowercase();
+    // Invisible joiners are written in some places and not in others.
+    let label = label.trim().to_lowercase().replace(['\u{200c}', '\u{200d}'], "");
     let words: Vec<&str> = label.split(|c: char| c.is_whitespace() || c.is_ascii_punctuation()).filter(|w| !w.is_empty()).collect();
     // A price is what a buy button shows in a shop.
     let price = words.len() <= 3 && label.contains(['₹', '$', '€', '£']);
@@ -650,7 +660,15 @@ impl<S: Screen> Worker<S> {
         self.say(match self.language {
             Language::English => "I have tried many steps. Shall I carry on?",
             Language::Hindi => "मैंने कई कदम आज़मा लिए हैं। क्या मैं जारी रखूँ?",
+            Language::Bengali => "আমি অনেকবার চেষ্টা করেছি। আমি কি চালিয়ে যাব?",
+            Language::Gujarati => "મેં ઘણા પગલાં અજમાવ્યાં છે. શું હું ચાલુ રાખું?",
+            Language::Kannada => "ನಾನು ಹಲವು ಹಂತಗಳನ್ನು ಪ್ರಯತ್ನಿಸಿದ್ದೇನೆ. ಮುಂದುವರಿಸಲೇ?",
+            Language::Malayalam => "ഞാൻ പല വഴികൾ ശ്രമിച്ചു. തുടരട്ടെ?",
+            Language::Marathi => "मी अनेक प्रयत्न केले आहेत. मी पुढे सुरू ठेवू का?",
             Language::Odia => "ମୁଁ ଅନେକ ପଦକ୍ଷେପ ଚେଷ୍ଟା କରିଛି। ଜାରି ରଖିବି କି?",
+            Language::Punjabi => "ਮੈਂ ਕਈ ਕਦਮ ਅਜ਼ਮਾ ਲਏ ਹਨ। ਕੀ ਮੈਂ ਜਾਰੀ ਰੱਖਾਂ?",
+            Language::Tamil => "பல வழிகளில் முயற்சி செய்துவிட்டேன். தொடரட்டுமா?",
+            Language::Telugu => "నేను చాలా ప్రయత్నాలు చేశాను. కొనసాగించనా?",
         });
         Ok(())
     }

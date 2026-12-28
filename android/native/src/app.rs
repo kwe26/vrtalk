@@ -1070,7 +1070,8 @@ mod phone_tests {
         use crate::takeover::{Action, Element, action_of};
         let named = |name: &str| [Element { kind: "button", name: name.into(), x: 5, y: 5 }];
         let tap = |name: &str| action_of("click", &json!({"element": 1, "risk": "low", "why": "x"}), &named(name)).unwrap().2;
-        for risky in ["Send", "Call Mum", "Pay now", "Delete chat", "Install", "₹199", "While using the app", "Voice call", "भेजें", "ପଠାନ୍ତୁ", "Allow"] {
+        for risky in ["Send", "Call Mum", "Pay now", "Delete chat", "Install", "₹199", "While using the app", "Voice call", "भेजें", "ପଠାନ୍ତୁ", "Allow",
+            "পাঠান", "મોકલો", "ಕಳುಹಿಸಿ", "ഇൻസ്റ്റാൾ", "पाठवा", "ਭੇਜੋ", "அனுப்பு", "ఇన్\u{200c}స్టాల్ చేయండి"] {
             assert!(tap(risky), "{risky}");
         }
         for simple in [

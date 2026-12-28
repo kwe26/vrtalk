@@ -378,21 +378,39 @@ fn chess_move(api: &Sarvam, name: &str, settings: &Settings, turn: &chess::Turn)
 /// Whether the answer to "Can I use your screen?" is a plain yes: it starts with one and holds
 /// nothing else that could be a condition, a question or another subject.
 pub fn is_yes(text: &str) -> bool {
-    const STARTS: [&str; 34] = [
+    const STARTS: &[&str] = &[
         "yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "alright", "absolutely", "of course", "go ahead", "go on",
         "you can", "you may", "allow", "allowed", "do it", "use it", "use my screen", "please do", "haan", "han", "ha", "ji",
-        "हाँ", "हां", "जी", "ठीक है", "बिल्कुल", "कर लो", "ହଁ", "ଠିକ ଅଛି", "ଠିକ୍ ଅଛି",
+        "हाँ", "हां", "जी", "ठीक है", "बिल्कुल", "कर लो", "ओके",
+        "हो", "होय", "ठीक आहे", "चालेल", "नक्की",
+        "হ্যাঁ", "হ্যা", "ঠিক আছে", "অবশ্যই", "ওকে",
+        "હા", "જી", "ઠીક છે", "બરાબર", "ચોક્કસ", "ઓકે",
+        "ಹೌದು", "ಸರಿ", "ಖಂಡಿತ", "ಆಯ್ತು", "ಓಕೆ",
+        "അതെ", "ശരി", "തീർച്ചയായും", "ഉവ്വ്", "ഓക്കെ",
+        "ହଁ", "ଠିକ ଅଛି", "ଠିକ୍ ଅଛି", "ଓକେ",
+        "ਹਾਂ", "ਜੀ", "ਠੀਕ ਹੈ", "ਬਿਲਕੁਲ", "ਓਕੇ",
+        "ஆம்", "ஆமாம்", "ஆமா", "சரி", "நிச்சயமாக", "ஓகே",
+        "అవును", "సరే", "తప్పకుండా", "ఓకే",
     ];
-    const FILLER: [&str; 50] = [
+    const FILLER: &[&str] = &[
         "yes", "yeah", "yep", "yup", "ya", "sure", "ok", "okay", "alright", "absolutely", "of", "course", "go", "ahead", "on",
         "you", "can", "may", "allow", "allowed", "do", "it", "use", "my", "the", "screen", "computer", "please", "ume", "now",
-        "haan", "han", "ha", "ji", "karo", "kar", "lo", "हाँ", "हां", "जी", "ठीक", "है", "बिल्कुल", "कर", "लो", "करो", "ହଁ", "ଠିକ",
-        "ଠିକ୍", "ଅଛି",
+        "haan", "han", "ha", "ji", "karo", "kar", "lo",
+        "हाँ", "हां", "जी", "ठीक", "है", "बिल्कुल", "कर", "लो", "करो", "ओके",
+        "हो", "होय", "आहे", "चालेल", "नक्की", "करा",
+        "হ্যাঁ", "হ্যা", "ঠিক", "আছে", "অবশ্যই", "করো", "করুন", "ওকে",
+        "હા", "જી", "ઠીક", "છે", "બરાબર", "ચોક્કસ", "કરો", "ઓકે",
+        "ಹೌದು", "ಸರಿ", "ಖಂಡಿತ", "ಆಯ್ತು", "ಮಾಡಿ", "ಮಾಡು", "ಓಕೆ",
+        "അതെ", "ശരി", "തീർച്ചയായും", "ഉവ്വ്", "ചെയ്യൂ", "ഓക്കെ",
+        "ହଁ", "ଠିକ", "ଠିକ୍", "ଅଛି", "କର", "କରନ୍ତୁ", "ଓକେ",
+        "ਹਾਂ", "ਜੀ", "ਠੀਕ", "ਹੈ", "ਬਿਲਕੁਲ", "ਕਰੋ", "ਕਰ", "ਲਓ", "ਓਕੇ",
+        "ஆம்", "ஆமாம்", "ஆமா", "சரி", "நிச்சயமாக", "செய்", "செய்யுங்கள்", "ஓகே",
+        "అవును", "సరే", "తప్పకుండా", "చెయ్యి", "చేయండి", "ఓకే",
     ];
     if text.contains('?') {
         return false;
     }
-    let plain: String = text.to_lowercase().chars().map(|c| if ".,!।-".contains(c) { ' ' } else { c }).collect();
+    let plain: String = text.to_lowercase().chars().filter(|c| !matches!(c, '\u{200c}' | '\u{200d}')).map(|c| if ".,!।-".contains(c) { ' ' } else { c }).collect();
     let words: Vec<&str> = plain.split_whitespace().collect();
     let plain = words.join(" ");
     let starts = STARTS.iter().any(|s| plain.strip_prefix(s).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')));
@@ -404,8 +422,10 @@ fn asks_for_screen(text: &str) -> bool {
     let text = text.to_lowercase();
     let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
     text.contains('?')
-        && any(&["screen", "your computer", "your pc", "your phone", "स्क्रीन", "कंप्यूटर", "ସ୍କ୍ରିନ", "କମ୍ପ୍ୟୁଟର"])
-        && any(&["can i", "may i", "could i", "mind if i", "okay if i", "ok if i", "let me", "सकती", "ପାରିବି"])
+        && any(&["screen", "your computer", "your pc", "your phone", "स्क्रीन", "कंप्यूटर", "ସ୍କ୍ରିନ", "କମ୍ପ୍ୟୁଟର",
+            "স্ক্রিন", "સ્ક્રીન", "ಸ್ಕ್ರೀನ್", "ಪರದೆ", "സ്ക്രീൻ", "ਸਕ੍ਰੀਨ", "ਸਕਰੀਨ", "திரை", "ஸ்கிரீன்", "స్క్రీన్"])
+        && any(&["can i", "may i", "could i", "mind if i", "okay if i", "ok if i", "let me", "सकती", "ପାରିବି",
+            "পারি", "શકું", "ಬಹುದೇ", "ಬಹುದಾ", "ാമോ", "शकते", "ਸਕਦੀ", "லாமா", "వచ్చా"])
 }
 
 /// She talks as if she were seeing or controlling the computer at this moment. Only what she says
@@ -421,7 +441,13 @@ fn pretends_to_have_screen(text: &str) -> bool {
         "i'm running the command", "running the command", "i'm installing", "installing it now",
         "आपकी स्क्रीन देख रही", "स्क्रीन पर देख रही", "क्लिक कर रही", "टाइप कर रही", "खोल रही", "इंस्टॉल कर रही", "कंट्रोल मेरे पास",
         "ସ୍କ୍ରିନ ଦେଖୁଛି", "କ୍ଲିକ୍ କରୁଛି", "ଟାଇପ୍ କରୁଛି", "ଖୋଲୁଛି",
-    ]) && !any(&["पर्दे", "किताब", "ପରଦା", "ବହି"])
+        "খুলছি", "ক্লিক করছি", "টাইপ করছি", "ખોલી રહી", "ક્લિક કરી રહી", "ટાઇપ કરી રહી", "ತೆರೆಯುತ್ತಿದ್ದೇನೆ", "ಕ್ಲಿಕ್ ಮಾಡುತ್ತಿದ್ದೇನೆ",
+        "തുറക്കുകയാണ്", "തുറക്കുന്നു", "ക്ലിക്ക് ചെയ്യുന്നു", "उघडत आहे", "उघडते आहे", "क्लिक करत", "टाइप करत", "ਖੋਲ੍ਹ ਰਹੀ", "ਕਲਿੱਕ ਕਰ ਰਹੀ",
+        "திறக்கிறேன்", "கிளிக் செய்கிறேன்", "తెరుస్తున్నాను", "క్లిక్ చేస్తున్నాను",
+    ]) && !any(&[
+        "पर्दे", "किताब", "ପରଦା", "ବହି", "পর্দা", "বই", "પડદ", "પુસ્તક", "ಪರದೆ", "ಪುಸ್ತಕ", "കർട്ടൻ", "പുസ്തക", "पडद", "पुस्तक", "ਪਰਦ", "ਕਿਤਾਬ",
+        "திரைச்சீலை", "புத்தக", "కర్టెన్", "పుస్తక",
+    ])
         || any(&["i can see", "i see"]) && any(&["on your screen", "on the screen"])
         || any(&["i'm opening", "opening your", "opening the", "opening it", "let me open", "i'll open", "i will open"])
             && !any(&["curtain", "book", "chess", "gift", "present", "door", "window for some", "my "])
@@ -435,6 +461,10 @@ fn claims_memory(text: &str) -> bool {
         "you told me", "you mentioned", "you said you", "as you said", "like you said", "our last chat", "our last conversation",
         "we talked about", "when we last", "welcome back", "good to see you again", "nice to see you again",
         "पिछली बार", "आपने बताया था", "तुमने बताया था", "मुझे याद है", "ଗତଥର", "ଆପଣ କହିଥିଲେ", "ମୋର ମନେ ଅଛି",
+        "গতবার", "তুমি বলেছিলে", "আপনি বলেছিলেন", "আমার মনে আছে", "ગયા વખતે", "તમે કહ્યું હતું", "મને યાદ છે",
+        "ಕಳೆದ ಬಾರಿ", "ನೀವು ಹೇಳಿದ್ದಿರಿ", "ನನಗೆ ನೆನಪಿದೆ", "കഴിഞ്ഞ തവണ", "നിങ്ങൾ പറഞ്ഞിരുന്നു", "എനിക്ക് ഓർമ്മയുണ്ട്",
+        "मागच्या वेळी", "तुम्ही सांगितलं होतं", "तुम्ही सांगितले होते", "मला आठवतं", "ਪਿਛਲੀ ਵਾਰ", "ਤੁਸੀਂ ਦੱਸਿਆ ਸੀ", "ਮੈਨੂੰ ਯਾਦ ਹੈ",
+        "கடந்த முறை", "போன முறை", "நீங்கள் சொன்னீர்கள்", "எனக்கு நினைவிருக்கிறது", "గతసారి", "పోయినసారి", "మీరు చెప్పారు", "నాకు గుర్తుంది",
     ]
     .iter()
     .any(|claim| text.contains(claim))
@@ -474,7 +504,15 @@ fn screen_question(language: Language) -> &'static str {
     match language {
         Language::English => "Can I use your screen for that?",
         Language::Hindi => "क्या मैं इसके लिए आपकी स्क्रीन इस्तेमाल कर सकती हूँ?",
+        Language::Bengali => "এর জন্য আমি কি আপনার স্ক্রিন ব্যবহার করতে পারি?",
+        Language::Gujarati => "આ માટે હું તમારી સ્ક્રીન વાપરી શકું?",
+        Language::Kannada => "ಇದಕ್ಕಾಗಿ ನಾನು ನಿಮ್ಮ ಸ್ಕ್ರೀನ್ ಬಳಸಬಹುದೇ?",
+        Language::Malayalam => "ഇതിനായി എനിക്ക് നിങ്ങളുടെ സ്ക്രീൻ ഉപയോഗിക്കാമോ?",
+        Language::Marathi => "यासाठी मी तुमची स्क्रीन वापरू शकते का?",
         Language::Odia => "ଏଥିପାଇଁ ମୁଁ ଆପଣଙ୍କ ସ୍କ୍ରିନ ବ୍ୟବହାର କରିପାରିବି କି?",
+        Language::Punjabi => "ਕੀ ਮੈਂ ਇਸ ਲਈ ਤੁਹਾਡੀ ਸਕ੍ਰੀਨ ਵਰਤ ਸਕਦੀ ਹਾਂ?",
+        Language::Tamil => "இதற்காக உங்கள் திரையைப் பயன்படுத்தலாமா?",
+        Language::Telugu => "దీని కోసం నేను మీ స్క్రీన్ వాడవచ్చా?",
     }
 }
 
@@ -857,7 +895,16 @@ mod tests {
             assert!(!pretends_to_have_screen(honest), "{honest}");
         }
         assert!(asks_for_screen("Can I use your screen to open Chrome?") && !asks_for_screen("Is your screen too bright?"));
-        assert!([Language::English, Language::Hindi, Language::Odia].into_iter().all(|l| asks_for_screen(screen_question(l))));
+        for l in Language::ALL {
+            assert!(asks_for_screen(screen_question(l)), "{l:?}");
+            assert!(!pretends_to_have_screen(screen_question(l)) && !is_yes(screen_question(l)), "{l:?}");
+        }
+        for yes in ["হ্যাঁ, ঠিক আছে।", "હા, કરો.", "ಹೌದು, ಸರಿ", "അതെ, ശരി.", "हो, चालेल.", "ਹਾਂ ਜੀ, ਕਰੋ।", "ஆம், சரி.", "అవును, సరే."] {
+            assert!(is_yes(yes), "{yes}");
+        }
+        for no in ["না", "ના", "ಬೇಡ", "വേണ്ട", "नको", "ਨਹੀਂ", "வேண்டாம்", "వద్దు", "ठीक नाही", "হ্যাঁ, কিন্তু পরে"] {
+            assert!(!is_yes(no), "{no}");
+        }
     }
 
     #[test]

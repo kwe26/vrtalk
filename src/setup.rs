@@ -155,17 +155,15 @@ impl Setup {
                     ui.add_space(12.0);
                     ui.label(RichText::new("Which language do you mainly speak?").size(15.0).color(INK));
                     ui.add_space(4.0);
-                    for l in Language::ALL {
-                        let hello = match l {
-                            Language::English => "Hello! Nice to meet you.",
-                            Language::Hindi => "नमस्ते! आपसे मिलकर अच्छा लगा।",
-                            Language::Odia => "ନମସ୍କାର! ଆପଣଙ୍କୁ ଭେଟି ଭଲ ଲାଗିଲା।",
-                        };
-                        if option(ui, *language == l, l.label(), hello) {
-                            *language = l;
+                    ui.horizontal_wrapped(|ui| {
+                        for l in Language::ALL {
+                            if crate::app::chip(ui, *language == l, l.label()) {
+                                *language = l;
+                            }
                         }
-                        ui.add_space(4.0);
-                    }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(language.hello()).size(15.0).color(MUTED));
                 }
                 3 => {
                     title(ui, "A few helpful tips", "Good to know before you start.");

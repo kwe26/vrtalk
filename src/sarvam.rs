@@ -9,13 +9,12 @@ const BASE: &str = "https://api.sarvam.ai";
 pub const CHAT_MODEL: &str = "sarvam-105b";
 /// Reads screenshots; the cheapest DeepSeek on Sarvam that takes images.
 pub const VISION_MODEL: &str = "deepseekv4.1-flash-1214";
-/// The voice is always Ritu. There is no Odia persona of hers, but her English one speaks Odia too:
-/// the voice and the language are chosen separately.
+/// The voice is always Ritu. She has personas for only some languages, but her English one speaks all
+/// of these (each was tried out).
 fn voice(language: Language) -> (&'static str, &'static str) {
     match language {
-        Language::English => ("bulbul:v4-flash", "ritu_en_edtech"),
         Language::Hindi => ("bulbul:v4-flash", "ritu_hi_conversation"),
-        Language::Odia => ("bulbul:v4-flash", "ritu_en_edtech"),
+        _ => ("bulbul:v4-flash", "ritu_en_edtech"),
     }
 }
 pub const STT_MODEL: &str = "saaras:v4";
@@ -24,17 +23,46 @@ pub const STT_MODEL: &str = "saaras:v4";
 pub enum Language {
     English,
     Hindi,
+    Bengali,
+    Gujarati,
+    Kannada,
+    Malayalam,
+    Marathi,
     Odia,
+    Punjabi,
+    Tamil,
+    Telugu,
 }
 
 impl Language {
-    pub const ALL: [Language; 3] = [Language::English, Language::Hindi, Language::Odia];
+    /// All that her voice can speak.
+    pub const ALL: [Language; 11] = [
+        Language::English,
+        Language::Hindi,
+        Language::Bengali,
+        Language::Gujarati,
+        Language::Kannada,
+        Language::Malayalam,
+        Language::Marathi,
+        Language::Odia,
+        Language::Punjabi,
+        Language::Tamil,
+        Language::Telugu,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
             Language::English => "en-IN",
             Language::Hindi => "hi-IN",
+            Language::Bengali => "bn-IN",
+            Language::Gujarati => "gu-IN",
+            Language::Kannada => "kn-IN",
+            Language::Malayalam => "ml-IN",
+            Language::Marathi => "mr-IN",
             Language::Odia => "od-IN",
+            Language::Punjabi => "pa-IN",
+            Language::Tamil => "ta-IN",
+            Language::Telugu => "te-IN",
         }
     }
 
@@ -42,19 +70,53 @@ impl Language {
         Self::ALL.into_iter().find(|l| l.code() == code)
     }
 
+    /// Its own name.
     pub fn label(self) -> &'static str {
         match self {
             Language::English => "English",
             Language::Hindi => "हिन्दी",
+            Language::Bengali => "বাংলা",
+            Language::Gujarati => "ગુજરાતી",
+            Language::Kannada => "ಕನ್ನಡ",
+            Language::Malayalam => "മലയാളം",
+            Language::Marathi => "मराठी",
             Language::Odia => "ଓଡ଼ିଆ",
+            Language::Punjabi => "ਪੰਜਾਬੀ",
+            Language::Tamil => "தமிழ்",
+            Language::Telugu => "తెలుగు",
         }
     }
 
     pub fn instruction(self) -> &'static str {
         match self {
             Language::English => "Speak only in English.",
-            Language::Hindi => "Speak only in Hindi, written in Devanagari script.",
-            Language::Odia => "Speak only in Odia, written in Odia script.",
+            Language::Hindi => "Speak only in Hindi, written in Devanagari script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Bengali => "Speak only in Bengali, written in Bengali script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Gujarati => "Speak only in Gujarati, written in Gujarati script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Kannada => "Speak only in Kannada, written in Kannada script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Malayalam => "Speak only in Malayalam, written in Malayalam script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Marathi => "Speak only in Marathi, written in Devanagari script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Odia => "Speak only in Odia, written in Odia script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Punjabi => "Speak only in Punjabi, written in Gurmukhi script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Tamil => "Speak only in Tamil, written in Tamil script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+            Language::Telugu => "Speak only in Telugu, written in Telugu script. Use feminine forms for yourself, and forms that do not assume the user\'s gender.",
+        }
+    }
+
+    /// A greeting, for choosing the language.
+    pub fn hello(self) -> &'static str {
+        match self {
+            Language::English => "Hello! Nice to meet you.",
+            Language::Hindi => "नमस्ते! आपसे मिलकर अच्छा लगा।",
+            Language::Bengali => "নমস্কার! আপনার সাথে দেখা হয়ে ভালো লাগল।",
+            Language::Gujarati => "નમસ્તે! તમને મળીને આનંદ થયો.",
+            Language::Kannada => "ನಮಸ್ಕಾರ! ನಿಮ್ಮನ್ನು ಭೇಟಿಯಾಗಿ ಸಂತೋಷವಾಯಿತು.",
+            Language::Malayalam => "നമസ്കാരം! കണ്ടതിൽ സന്തോഷം.",
+            Language::Marathi => "नमस्कार! तुम्हाला भेटून आनंद झाला.",
+            Language::Odia => "ନମସ୍କାର! ଆପଣଙ୍କୁ ଭେଟି ଭଲ ଲାଗିଲା।",
+            Language::Punjabi => "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਤੁਹਾਨੂੰ ਮਿਲ ਕੇ ਖੁਸ਼ੀ ਹੋਈ।",
+            Language::Tamil => "வணக்கம்! உங்களைச் சந்தித்ததில் மகிழ்ச்சி.",
+            Language::Telugu => "నమస్కారం! మిమ్మల్ని కలవడం సంతోషంగా ఉంది.",
         }
     }
 }
@@ -217,7 +279,7 @@ impl Sarvam {
         let text: String = text.chars().take(2500).collect();
         match self.speak_as(&text, language, style, voice(language)) {
             // Should that pairing ever be refused, her older voice keeps her from falling silent.
-            Err(e) if language == Language::Odia && !e.auth => self.speak_as(&text, language, style, ("bulbul:v3", "ritu")),
+            Err(e) if !matches!(language, Language::English | Language::Hindi) && !e.auth => self.speak_as(&text, language, style, ("bulbul:v3", "ritu")),
             result => result,
         }
     }
@@ -242,7 +304,7 @@ impl Sarvam {
             .map_err(|e| ApiError::new(format!("Bad audio data: {e}")))
     }
 
-    /// The language is detected from the audio, so speaking Hindi or Odia while another language
+    /// The language is detected from the audio, so speaking one language while another
     /// is selected is still understood.
     pub fn transcribe(&self, wav: Vec<u8>) -> Result<String, ApiError> {
         let file = multipart::Part::bytes(wav)
