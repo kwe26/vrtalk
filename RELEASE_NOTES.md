@@ -1,3 +1,54 @@
+# VRTalk 0.1.2 - Ume on your phone
+
+**New: an Android app.** Ume with typed chat, voice, all four outfits, chess, notes, alarms and memory, for
+phones with Android 9 or newer (64-bit ARM).
+
+- **Touch her:** pat her head, poke her cheek, give her a high five or tickle her feet, and she reacts.
+- **Pinch to zoom** in on her or the chess board. Drag to move, and pinch back to see everything again.
+- **Help on your phone's screen** (Android 11 or newer): ask her to open an app, play something or write a
+  message. She asks first, a bar with **Stop** shows while she works, and sending, calling, paying,
+  deleting and installing wait for your OK. She can make mistakes, so keep an eye on her.
+- **Live voice** while she uses the screen: just talk to her.
+
+The Windows app gets the new version number but no new features this time.
+
+## Install on Android
+
+1. Download `VRTalk-0.1.2.apk` on your phone and open it. Android asks you to allow installing from your
+   browser or file app.
+2. Paste your [Sarvam](https://www.sarvam.ai/) API key. The free trial is only in the Windows installer.
+3. For help on your screen, turn on *Ume: help on the screen* when she asks. If it is greyed out, open
+   Android's App info for VRTalk, tap the three dots and choose *Allow restricted settings*.
+
+While she uses your screen, pictures of it, the names of its buttons and what you say go to Sarvam. Close
+anything private first.
+
+## Update on Windows
+
+Close VRTalk and run `VRTalk-Setup-0.1.2.msi`. Your key, notes and memories are kept.
+
+---
+
+# VRTalk 0.1.1
+
+- **New welcome setup:** Ume helps you choose a key or the free trial, pick your language, and learn a few
+  tips. Your language is now remembered too.
+- **She knows your name:** the setup asks what to call you, and you can change it in settings.
+- **Honest memory:** Ume no longer makes up things you never told her. If she doesn't know, she says so.
+- **Latest news:** ask "what's in the news?" and she reads it from the BBC, The Guardian, Al Jazeera, The
+  Hindu, OTV and more. Try "tech news" or "news from Odisha".
+- **Try free without a key:** up to 100 typed messages an hour. Only what you type counts, and talking by
+  voice is not limited. Add your own Sarvam key at any time in settings.
+- **A new outfit:** Ume has a simple white dress. Ask her to change, or pick it in settings.
+- **Wind:** a breeze moves her hair and clothes outdoors, and Ume can call up a gust. Try "make it windy".
+- **Softer look:** a gentle glow round bright things, and the same skin colour in every outfit.
+- **Better Odia voice:** Ume now sounds the same in Odia as in English, on Bulbul v4 Flash, and her pitch
+  follows her mood.
+
+To update, close VRTalk and run `VRTalk-Setup-0.1.1.msi`. Your key, notes and memories are kept.
+
+---
+
 # VRTalk 0.1.0 - Talk with Ume
 
 **Your desktop just came alive!** This is the first release of VRTalk: a small Windows window with Ume,

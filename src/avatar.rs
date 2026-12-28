@@ -1,7 +1,7 @@
 //! Posing, idle animation, gestures, expressions and CPU skinning.
 
 use crate::gesture::{self, Arm, Body, Pose};
-use crate::spring::{Capsule, Springs};
+use crate::spring::{Capsule, Springs, Wind};
 use crate::vrm::Model;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::collections::HashMap;
@@ -30,6 +30,7 @@ pub struct Animator {
     spin: f32,
     posture: &'static str,
     springs: Springs,
+    wind: f32,
     /// Where she is, and where she is heading.
     pub place: Vec3,
     goal: Vec3,
@@ -97,11 +98,17 @@ impl Animator {
             spin: 0.0,
             posture: "stand",
             springs: Springs::default(),
+            wind: 0.0,
             place: Vec3::ZERO,
             goal: Vec3::ZERO,
             heading: 0.0,
             talk: 0.0,
         }
+    }
+
+    /// How hard the wind blows: 0 is still air, 1 the height of a gust.
+    pub fn set_wind(&mut self, strength: f32) {
+        self.wind = strength;
     }
 
     /// The way her body is turned.
@@ -449,7 +456,7 @@ impl Animator {
             }
         }
         let rest_of = |i: usize| drape.get(&i).copied().unwrap_or(model.nodes[i].rotation);
-        self.springs.apply(model, &self.order, &mut world, &legs, dt, rest_of, moved_root);
+        self.springs.apply(model, &self.order, &mut world, &legs, Wind { strength: self.wind, time }, s, dt, rest_of, moved_root);
         world
     }
 
@@ -476,11 +483,14 @@ impl Animator {
             }
         }
 
-        // A long coat follows the hips and both thighs at once, which folds it into a disc when
-        // she sits. Seated, its front follows the lap and its back stays with the hips.
+        // A long coat or dress follows the hips and both thighs at once, which folds it into a disc
+        // when she sits. Seated, its front follows the lap and its back stays with the hips.
         let seat = ((self.body.thigh[0].z + self.body.thigh[1].z) * 0.5).clamp(0.0, 1.0);
-        let coat = seat > 0.01 && model.nodes.iter().any(|n| n.name.contains("coatskirt"));
-        let lap = ["hips", "leftUpperLeg", "rightUpperLeg"].map(|b| model.bones.get(b).copied());
+        let has = |part: &str| model.nodes.iter().any(|n| n.name.contains(part));
+        let coat = has("coatskirt");
+        // The skirt of a dress is one piece with its top; a separate skirt is short and sits well.
+        let long = seat > 0.01 && (coat || has("skirt"));
+        let lap = ["hips", "leftUpperLeg", "rightUpperLeg", "leftLowerLeg", "rightLowerLeg"].map(|b| model.bones.get(b).copied());
 
         out.resize_with(model.primitives.len(), Vec::new);
         for (prim, verts) in model.primitives.iter().zip(out.iter_mut()) {
@@ -492,12 +502,12 @@ impl Animator {
                     }
                 }
             }
-            // Hips, left thigh and right thigh in this primitive's skin.
-            let coat_bones = match (coat && model.materials[prim.material].name.to_lowercase().contains("tops"), prim.skin) {
+            // Hips, thighs and shins in this primitive's skin.
+            let coat_bones = match (long && model.materials[prim.material].name.to_lowercase().contains("tops"), prim.skin) {
                 (true, Some(s)) => {
                     let find = |node: Option<usize>| model.skins[s].joints.iter().position(|&j| Some(j) == node);
                     match lap.map(find) {
-                        [Some(hips), Some(left), Some(right)] => Some((s, hips, left, right)),
+                        [Some(hips), Some(left), Some(right), Some(l), Some(r)] => Some((s, hips, left, right, [l, r])),
                         _ => None,
                     }
                 }
@@ -517,7 +527,7 @@ impl Animator {
                                 }
                             }
                         }
-                        if let (Some((s, hips, left, right)), Some(hip_node)) = (coat_bones, lap[0]) {
+                        if let (Some((s, hips, left, right, shins)), Some(hip_node)) = (coat_bones, lap[0]) {
                             let ramp = |x: f32| {
                                 let t = x.clamp(0.0, 1.0);
                                 t * t * (3.0 - 2.0 * t)
@@ -530,7 +540,14 @@ impl Animator {
                                 let ahead = if model.faces_back { hip.z - p.z } else { p.z - hip.z };
                                 let front = ramp(ahead / (0.09 * size) + 0.5);
                                 let leftness = ramp((p.x - hip.x) / (0.1 * size) * (self.rest[model.skins[s].joints[left]].x - hip.x).signum() + 0.5);
-                                let thigh = palette[right] * (1.0 - leftness) + palette[left] * leftness;
+                                let mut thigh = palette[right] * (1.0 - leftness) + palette[left] * leftness;
+                                if !coat {
+                                    // A dress reaches past the knees, and falls down from there.
+                                    let knee = self.rest[model.skins[s].joints[shins[0]]].y;
+                                    let past = ramp((knee - p.y) / (0.14 * size) + 0.5);
+                                    let shin = palette[shins[1]] * (1.0 - leftness) + palette[shins[0]] * leftness;
+                                    thigh = thigh * (1.0 - past) + shin * past;
+                                }
                                 let target = palette[hips] * (1.0 - front) + thigh * front;
                                 m = m * (1.0 - below * seat) + target * (below * seat);
                             }
@@ -584,5 +601,22 @@ mod tests {
         let later = run(&mut animator, &model, "stand", 0.1);
         // Once settled they move no more than the idle breathing makes them.
         assert!(largest_move(&after, &later) < largest_move(&calm, &still) + 0.02);
+    }
+
+    #[test]
+    fn wind_blows_hair_and_cloth_and_dies_down() {
+        for outfit in crate::outfit::Outfit::all() {
+            let model = outfit.load().unwrap();
+            let mut animator = Animator::new(&model);
+            let calm = run(&mut animator, &model, "stand", 4.0);
+            animator.set_wind(1.0);
+            let blown = run(&mut animator, &model, "stand", 3.0);
+            assert!(largest_move(&calm, &blown) > 0.02, "{outfit:?} is moved by the wind");
+            let drift: f32 = calm.iter().zip(&blown).map(|(a, b)| b.z - a.z).sum();
+            assert!(drift < 0.0, "{outfit:?} is blown back, away from her face");
+            animator.set_wind(0.0);
+            let after = run(&mut animator, &model, "stand", 6.0);
+            assert!(largest_move(&calm, &after) < 0.04, "{outfit:?} settles again: {}", largest_move(&calm, &after));
+        }
     }
 }

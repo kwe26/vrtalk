@@ -9,12 +9,15 @@ use crate::gesture::{GESTURES, HOLD_SECONDS, POSTURES, seated, SETUP};
 use crate::render::{self, Blush, Lighting, Renderer};
 use crate::room::{self, Room};
 use crate::store::{self, Store};
+use crate::trial;
 use chrono::{Local, Timelike};
-use crate::sarvam::{Language, Sarvam};
+use crate::sarvam::{ApiError, Language, Sarvam};
 use crate::chess;
 use crate::scene::{self, Scene};
 use crate::outfit::Outfit;
+use crate::bloom::Bloom;
 use crate::panel::{Look, Panel};
+use crate::setup::{self, Outcome, Setup};
 use crate::vrm::Model;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, vec2};
 use eframe::glow;
@@ -46,7 +49,16 @@ const SOFT: Color32 = Color32::from_rgb(243, 243, 247);
 const EDGE: Color32 = Color32::from_rgb(228, 228, 235);
 pub(crate) const DANGER: Color32 = Color32::from_rgb(214, 64, 69);
 
+pub const SIZE: [f32; 2] = [400.0, 680.0];
+
+/// No key and no trial yet, so the setup comes first.
+pub fn nothing_set_up() -> bool {
+    std::env::var("SARVAM_API_KEY").unwrap_or_default().is_empty() && store::key::load().is_none() && !trial::started()
+}
+
 pub struct Options {
+    /// Open the first-run setup at this page.
+    pub setup: Option<usize>,
     /// Save one frame to this PNG and quit (used to check rendering).
     pub snapshot: Option<PathBuf>,
     pub outfit: Option<String>,
@@ -57,6 +69,8 @@ pub struct Options {
     pub ask_screen: bool,
     /// Show the screen-help panel, without giving her the screen.
     pub takeover: bool,
+    /// Begin with a gust of wind.
+    pub wind: bool,
     /// Camera at her face.
     pub close: bool,
     /// The wide picture for the installer: no controls, and her on the left from the waist up.
@@ -101,7 +115,15 @@ pub struct App {
     changing_into: Option<Outfit>,
     brain: Option<Brain>,
     key: String,
+    /// What the user wants to be called, as shown in the setup and the settings.
+    user_name: String,
     show_key: bool,
+    /// Talking on the free trial rather than the user's own key.
+    trial: bool,
+    /// The setup, while it is open in place of everything else.
+    setup: Option<Setup>,
+    /// Frames left in which the window is put back to its usual shape.
+    reshape: u32,
     draft: String,
     chat: Vec<Line>,
     error: Option<String>,
@@ -120,6 +142,7 @@ pub struct App {
     unanswered: u32,
     store: Arc<Mutex<Store>>,
     room: Option<Arc<Room>>,
+    bloom: Arc<Mutex<Bloom>>,
     lamp: bool,
     /// The lamp fading up or down, 0..1.
     lamp_glow: f32,
@@ -131,6 +154,10 @@ pub struct App {
     /// How far the curtains have slid, 0..1.
     curtains: f32,
     close_up: bool,
+    /// Seconds since a gust of wind began.
+    gust: f32,
+    /// How far the wind has carried the petals, in points.
+    blown: f32,
     camera: Vec3,
     zoom: f32,
     /// Emotions still to come in the current reply, and when the reply arrived.
@@ -312,6 +339,47 @@ fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).strong().color(MUTED));
 }
 
+/// Where a drawing is in the window: left, bottom, width, height.
+fn pixels(info: &egui::PaintCallbackInfo) -> [i32; 4] {
+    let p = info.viewport_in_pixels();
+    [p.left_px, p.from_bottom_px, p.width_px, p.height_px]
+}
+
+/// How long a gust lasts.
+const GUST_SECONDS: f32 = 8.0;
+
+/// A gust builds up, blows in a few surges and dies down.
+fn gust(since: f32) -> f32 {
+    if !(0.0..GUST_SECONDS).contains(&since) {
+        return 0.0;
+    }
+    let ease = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    ease(since / 1.4) * ease((GUST_SECONDS - since) / 3.0) * (0.85 + 0.15 * (since * 2.1).sin())
+}
+
+/// The breeze that is always there: light, with a stronger breath now and then.
+fn breeze(scene: Scene, curtains: f32, time: f32) -> f32 {
+    let breath = ((time * 0.31).sin() * (time * 0.13 + 1.0).sin()).max(0.0);
+    match scene {
+        // Through the window, while the curtains are open.
+        Scene::Study => 0.05 * curtains * (0.4 + breath),
+        Scene::Plain => 0.04,
+        _ => 0.12 + 0.3 * breath,
+    }
+}
+
+/// Gives the window another size, in the middle of the screen.
+fn shape(ctx: &egui::Context, size: [f32; 2], title_bar: bool) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(title_bar));
+    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size.into()));
+    if let Some(at) = egui::ViewportCommand::center_on_screen(ctx) {
+        ctx.send_viewport_cmd(at);
+    }
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
         install_fonts(&cc.egui_ctx);
@@ -331,7 +399,11 @@ impl App {
             changing_into: None,
             brain: None,
             key: std::env::var("SARVAM_API_KEY").unwrap_or_default(),
+            user_name: String::new(),
             show_key: false,
+            trial: false,
+            setup: None,
+            reshape: 0,
             draft: String::new(),
             chat: Vec::new(),
             error: None,
@@ -353,6 +425,7 @@ impl App {
             unanswered: 0,
             store: Arc::new(Mutex::new(store)),
             room: None,
+            bloom: Arc::default(),
             lamp: !options.dark,
             lamp_glow: if options.dark { 0.0 } else { 1.0 },
             art: options.art,
@@ -360,6 +433,8 @@ impl App {
             curtains_open: !options.dark,
             curtains: if options.dark { 0.0 } else { 1.0 },
             close_up: options.close,
+            gust: if options.wind { 0.0 } else { f32::INFINITY },
+            blown: 0.0,
             camera: Vec3::new(0.0, 0.7, 0.0),
             zoom: options.zoom.unwrap_or(0.74),
             cues: Vec::new(),
@@ -410,16 +485,23 @@ impl App {
         if let Some(name) = &options.gesture {
             app.set_mood(GESTURES.iter().copied().chain([SETUP]).find(|g| g == name).unwrap_or("neutral"));
         }
+        app.user_name = app.store.lock().unwrap().data.user_name.clone();
         // Connect straight away with the saved key; without one there is nothing to do but add it.
         if app.snapshot.is_none() {
             if app.key.is_empty() {
                 app.key = store::key::load().unwrap_or_default();
             }
-            if app.key.is_empty() {
+            app.trial = trial::started() && (app.key.is_empty() || app.store.lock().unwrap().data.use_trial);
+            app.language = Language::from_code(&app.store.lock().unwrap().data.language).unwrap_or(app.language);
+            if let Some(page) = options.setup {
+                app.setup = Some(Setup::at(page));
+            } else if app.key.is_empty() && !app.trial {
                 app.panel_open = true;
             } else {
                 app.connect(&cc.egui_ctx);
             }
+        } else if let Some(page) = options.setup {
+            app.setup = Some(Setup::at(page));
         }
         if let Some(name) = &options.posture {
             app.posture = POSTURES.iter().copied().find(|p| p == name).unwrap_or("stand");
@@ -488,17 +570,95 @@ impl App {
         self.mood_at = Instant::now();
     }
 
+    fn api(&self) -> Result<Sarvam, ApiError> {
+        if self.trial { Sarvam::trial() } else { Sarvam::new(&self.key) }
+    }
+
     fn connect(&mut self, ctx: &egui::Context) {
-        match Sarvam::new(&self.key) {
+        match self.api() {
             Ok(api) => {
                 self.brain = Some(brain::spawn(api, self.name(), self.store.clone(), ctx.clone()));
                 self.panel_open = false;
                 self.error = None;
                 self.busy = false;
-                self.initiate_with("the app just opened; greet the user warmly, using what you remember of them");
+                let why = self.opening();
+                self.initiate_with(&why);
             }
             Err(e) => self.error = Some(e.message),
         }
+    }
+
+    /// Everything the setup was asked to change happens here, at its end.
+    fn end_setup(&mut self, setup: Setup, outcome: Outcome, ctx: &egui::Context) {
+        match outcome {
+            Outcome::Cancelled if setup.first_run => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            Outcome::Cancelled => {
+                // Whatever was typed and not confirmed is dropped.
+                self.user_name = self.store.lock().unwrap().data.user_name.clone();
+                self.key = store::key::load().unwrap_or_default();
+                self.language = Language::from_code(&self.store.lock().unwrap().data.language).unwrap_or(self.language);
+            }
+            Outcome::Finished { own_key } => {
+                self.keep_language();
+                self.store.lock().unwrap().set_name(&self.user_name);
+                // A key saved earlier is kept, for going back to it.
+                self.use_trial(!own_key);
+                if own_key && !store::key::save(&self.key) {
+                    eprintln!("the API key could not be saved");
+                }
+                self.connect(ctx);
+            }
+        }
+        self.reshape = 3;
+    }
+
+    fn use_trial(&mut self, trial: bool) {
+        self.trial = trial;
+        if trial {
+            trial::start();
+        }
+        let mut store = self.store.lock().unwrap();
+        store.data.use_trial = trial;
+        store.save();
+    }
+
+    fn keep_language(&self) {
+        let mut store = self.store.lock().unwrap();
+        store.data.language = self.language.code().into();
+        store.save();
+    }
+
+    fn open_setup(&mut self, ctx: &egui::Context) {
+        (self.playback, self.recorder, self.panel_open) = (None, None, false);
+        self.setup = Some(Setup::new(false, !self.trial));
+        self.reshape = 3;
+        ctx.request_repaint();
+    }
+
+    /// Why she speaks first when the app opens. She is told plainly when there is nothing to remember,
+    /// or she would make something up.
+    fn opening(&self) -> String {
+        let mut store = self.store.lock().unwrap();
+        let mut why = String::from("the app just opened; ");
+        if store.remembers() {
+            why += "greet the user warmly. You may mention one thing that is really in your memory if it fits, or just greet them";
+        } else {
+            why += "this is your first meeting. You know nothing about them and have no shared past, so do not pretend to. \
+                    Say hello and tell them who you are";
+        }
+        if !store.data.user_name.is_empty() {
+            why += &format!(". Their name is {}", store.data.user_name);
+        } else if !store.data.name_asked {
+            why += ". You do not know their name: ask what you may call them";
+            store.data.name_asked = true;
+            store.save();
+        } else {
+            why += ". You do not know their name; do not use one";
+        }
+        why
     }
 
     fn settings_now(&self) -> Settings {
@@ -577,7 +737,7 @@ impl App {
 
     /// Hands her the screen. Only the user can do this.
     fn give_screen(&mut self, ctx: &egui::Context) {
-        let api = match Sarvam::new(&self.key) {
+        let api = match self.api() {
             Ok(api) if self.brain.is_some() => api,
             _ => {
                 self.error = Some("Add your API key first; she needs it to see the screen.".into());
@@ -618,6 +778,13 @@ impl App {
         let text = self.draft.trim().to_string();
         if text.is_empty() || self.busy {
             return;
+        }
+        // Answering her question about the screen is not a message to her.
+        if self.trial && !(self.screen_asked && brain::is_yes(&text)) {
+            if let Err(full) = trial::count() {
+                self.error = Some(full);
+                return;
+            }
         }
         self.draft.clear();
         self.error = None;
@@ -670,7 +837,10 @@ impl App {
                         self.error = None;
                     }
                 }
-                Event::Reply(Tagged { mood, posture, scene, outfit, lamp, curtains_open, close_up, chess, screen, cues, text }) => {
+                Event::Reply(Tagged { mood, posture, scene, outfit, lamp, curtains_open, close_up, wind, chess, screen, cues, text }) => {
+                    if wind {
+                        self.gust = 0.0;
+                    }
                     self.screen_asked |= screen && self.panel.is_none() && !self.screen_granted;
                     if let Some(outfit) = outfit {
                         self.wear(outfit);
@@ -707,9 +877,13 @@ impl App {
                     }
                 }
                 Event::Error(e) => {
-                    self.error = Some(e.message);
+                    let rejected = self.trial && e.auth;
+                    self.error = Some(if rejected { "The free trial has ended. Add your own Sarvam key to go on.".into() } else { e.message });
                     if e.auth {
-                        store::key::delete();
+                        // A key the user saved is theirs; the trial has none to delete.
+                        if !std::mem::take(&mut self.trial) {
+                            store::key::delete();
+                        }
                         self.panel_open = true;
                         self.brain = None;
                         self.busy = false;
@@ -830,7 +1004,7 @@ impl App {
             && self.last_activity.elapsed().as_secs_f32() > IDLE_SECONDS
         {
             self.unanswered += 1;
-            self.initiate_with("the user has been quiet for a while; gently start a new topic, or say what you are doing");
+            self.initiate_with("the user has been quiet for a while; gently start a new topic, or say what you are doing. Do not ask about anything they never mentioned");
         }
     }
 
@@ -874,6 +1048,10 @@ impl App {
             avatar.animator.place_at(spot);
         }
         avatar.animator.update(time, dt, self.mood, self.posture, voice, listening || speaking);
+        self.gust += dt;
+        let wind = breeze(self.scene, self.curtains, time).max(gust(self.gust));
+        self.blown += gust(self.gust) * dt * 120.0;
+        avatar.animator.set_wind(wind);
         let world = avatar.animator.pose(&avatar.model, time, dt);
         avatar.animator.skin(&avatar.model, &world, &mut avatar.vertices.lock().unwrap());
         let bone = |name: &str| avatar.model.bones.get(name).map(|&n| world[n]);
@@ -948,7 +1126,7 @@ impl App {
         // Put the scenery's ground where her feet are on screen.
         let floor = view_proj.project_point3(Vec3::ZERO);
         let feet = if self.art { rect.bottom() } else { rect.center().y - floor.y * rect.height() * 0.5 };
-        scene::paint(ui.painter(), rect, feet, time, self.scene);
+        scene::paint(ui.painter(), rect, feet, time, self.blown, self.scene);
 
         let book = match (bone("leftHand"), bone("rightHand")) {
             (Some(l), Some(r)) if study && self.posture == "read" && place.distance(spot) < 0.03 => {
@@ -987,7 +1165,10 @@ impl App {
         let room = self.room.clone().filter(|_| study);
         let renderer = avatar.renderer.clone();
         let vertices = avatar.vertices.clone();
-        let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
+        let bloom = self.bloom.clone();
+        // Outdoors nearly everything is bright, and a full glow would only haze her over.
+        let glow = if study { 1.0 } else { 0.3 };
+        let callback = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             // egui has already set the viewport and scissor to `rect`.
             let gl = painter.gl();
             render::clear_depth(gl);
@@ -995,6 +1176,7 @@ impl App {
                 room.draw(gl, room_view, &state);
             }
             renderer.lock().unwrap().draw(gl, view_proj, &vertices.lock().unwrap(), blush, &lighting);
+            bloom.lock().unwrap().apply(gl, pixels(&info), glow);
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(callback) });
         if let Some(square) = clicked {
@@ -1013,6 +1195,7 @@ impl App {
         let s = avatar.height / 1.6;
         avatar.animator.place_at(Vec3::ZERO);
         avatar.animator.update(time, dt, "neutral", look.posture, look.voice, look.curious);
+        avatar.animator.set_wind(0.0);
         let world = avatar.animator.pose(&avatar.model, time, dt);
         avatar.animator.skin(&avatar.model, &world, &mut avatar.vertices.lock().unwrap());
 
@@ -1034,13 +1217,15 @@ impl App {
         };
         let lighting = state.lighting(eye, target, s);
         let (room, renderer, vertices) = (self.room.clone(), avatar.renderer.clone(), avatar.vertices.clone());
-        let callback = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
+        let bloom = self.bloom.clone();
+        let callback = eframe::egui_glow::CallbackFn::new(move |info, painter| {
             let gl = painter.gl();
             render::clear_depth(gl);
             if let Some(room) = &room {
                 room.draw(gl, room_view, &state);
             }
             renderer.lock().unwrap().draw(gl, view_proj, &vertices.lock().unwrap(), Blush::default(), &lighting);
+            bloom.lock().unwrap().apply(gl, pixels(&info), 1.0);
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(callback) });
     }
@@ -1150,17 +1335,26 @@ impl App {
         heading(ui, "SARVAM API KEY");
         if self.brain.is_some() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("● Connected").color(Color32::from_rgb(34, 150, 92)));
+                ui.label(RichText::new(if self.trial { "● Free trial" } else { "● Connected" }).color(Color32::from_rgb(34, 150, 92)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Change key").clicked() {
+                    if ui.button(if self.trial { "Use my own key" } else { "Change key" }).clicked() {
                         self.brain = None;
                         self.busy = false;
                         self.playback = None;
                         self.key.clear();
-                        store::key::delete();
+                        if std::mem::take(&mut self.trial) {
+                            // Their own saved key, if there is one, to be confirmed.
+                            self.key = store::key::load().unwrap_or_default();
+                        } else {
+                            store::key::delete();
+                        }
                     }
                 });
             });
+            if self.trial {
+                let left = format!("{} of {} typed messages left this hour. Voice is not limited.", trial::left(), trial::PER_HOUR);
+                ui.label(RichText::new(left).size(11.0).color(MUTED));
+            }
         } else {
             let field = egui::TextEdit::singleline(&mut self.key)
                 .password(!self.show_key)
@@ -1180,13 +1374,36 @@ impl App {
                 if !store::key::save(&self.key) {
                     eprintln!("the API key could not be saved");
                 }
+                self.use_trial(false);
                 self.connect(ui.ctx());
             }
-            ui.label(
-                RichText::new("Saved on this PC, encrypted for your Windows account, and sent only to api.sarvam.ai. Get one at dashboard.sarvam.ai.")
-                    .size(11.0)
-                    .color(MUTED),
-            );
+            if trial::available() {
+                let button = egui::Button::new("Try free without a key").min_size(vec2(ui.available_width(), 30.0));
+                if ui.add(button).clicked() {
+                    self.use_trial(true);
+                    self.connect(ui.ctx());
+                }
+                ui.label(
+                    RichText::new(format!("{} typed messages an hour. Voice is not limited.", trial::PER_HOUR))
+                        .size(11.0)
+                        .color(MUTED),
+                );
+            }
+        }
+
+        heading(ui, "YOUR NAME");
+        let field = egui::TextEdit::singleline(&mut self.user_name)
+            .hint_text("What Ume calls you")
+            .char_limit(40)
+            .margin(Margin::symmetric(10, 8))
+            .desired_width(f32::INFINITY);
+        let response = ui.add(field);
+        paste_menu(&response);
+        if response.changed() {
+            self.store.lock().unwrap().set_name(&self.user_name);
+        } else if !response.has_focus() {
+            // She may have learned it in the conversation.
+            self.user_name.clone_from(&self.store.lock().unwrap().data.user_name);
         }
 
         heading(ui, "LANGUAGE");
@@ -1194,6 +1411,7 @@ impl App {
             for l in Language::ALL {
                 if chip(ui, self.language == l, l.label()) && self.language != l {
                     self.language = l;
+                    self.keep_language();
                     if self.brain.is_some() && !self.busy {
                         self.initiate_with(
                             "the user just switched language; say one short line in the new language",
@@ -1209,7 +1427,7 @@ impl App {
 
         heading(ui, "OUTFIT");
         ui.horizontal_wrapped(|ui| {
-            for o in Outfit::ALL {
+            for o in Outfit::all() {
                 if chip(ui, self.changing_into.unwrap_or(self.outfit) == o, o.label()) {
                     self.wear(o);
                 }
@@ -1228,6 +1446,11 @@ impl App {
         }
 
         self.memory_rows(ui);
+
+        heading(ui, "SETUP");
+        if chip(ui, false, "Open setup again") {
+            self.open_setup(ui.ctx());
+        }
 
         if !self.chat.is_empty() {
             heading(ui, "HISTORY");
@@ -1445,6 +1668,30 @@ impl eframe::App for App {
                 self.outfit = outfit;
                 self.load_model();
             }
+        }
+        if let Some(mut setup) = self.setup.take() {
+            let ctx = ui.ctx().clone();
+            if self.reshape > 0 {
+                self.reshape -= 1;
+                shape(&ctx, setup::SIZE, false);
+            }
+            crate::desktop::round_corners();
+            let outcome = egui::CentralPanel::default()
+                .frame(Frame::new().fill(Color32::WHITE))
+                .show(ui, |ui| setup.show(ui, &mut self.key, &mut self.user_name, &mut self.language))
+                .inner;
+            match outcome {
+                Some(outcome) => self.end_setup(setup, outcome, &ctx),
+                None => self.setup = Some(setup),
+            }
+            self.handle_snapshot(&ctx);
+            ctx.request_repaint_after(std::time::Duration::from_millis(if self.snapshot.is_some() { 1 } else { 50 }));
+            return;
+        }
+        // Taking the title bar back changes the size, so the shape is asked for more than once.
+        if self.reshape > 0 {
+            self.reshape -= 1;
+            shape(ui.ctx(), SIZE, true);
         }
         self.poll();
         self.tick();

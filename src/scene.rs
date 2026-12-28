@@ -83,12 +83,12 @@ fn clouds(p: &Painter, rect: Rect, time: f32, color: Color32) {
 }
 
 /// Small ovals that drift down and tumble.
-fn petals(p: &Painter, rect: Rect, time: f32, count: usize, color: Color32) {
+fn petals(p: &Painter, rect: Rect, time: f32, blown: f32, count: usize, color: Color32) {
     for i in 0..count {
         let speed = 18.0 + 22.0 * noise(i, 4.0);
         let fall = (noise(i, 5.0) * rect.height() + time * speed).rem_euclid(rect.height() + 20.0) - 10.0;
         let drift = (time * (0.6 + noise(i, 6.0)) + i as f32).sin() * 22.0;
-        let x = rect.left() + (noise(i, 7.0) * rect.width() + drift + time * 8.0).rem_euclid(rect.width());
+        let x = rect.left() + (noise(i, 7.0) * rect.width() + drift + time * 8.0 + blown * (0.7 + 0.6 * noise(i, 9.0))).rem_euclid(rect.width());
         let centre = pos2(x, rect.top() + fall);
         let angle = time * (1.0 + noise(i, 8.0) * 2.0) + i as f32;
         let (sin, cos) = angle.sin_cos();
@@ -105,7 +105,8 @@ fn petals(p: &Painter, rect: Rect, time: f32, count: usize, color: Color32) {
 }
 
 /// `feet` is the screen height of the floor she stands on.
-pub fn paint(p: &Painter, rect: Rect, feet: f32, time: f32, scene: Scene) {
+/// `blown` is how far gusts have carried the petals.
+pub fn paint(p: &Painter, rect: Rect, feet: f32, time: f32, blown: f32, scene: Scene) {
     let h = rect.height();
     let horizon = (feet - h * 0.2).clamp(rect.top() + h * 0.3, rect.bottom());
     let wave = |t: f32, waves: f32, shift: f32| (t * waves * std::f32::consts::TAU + shift).sin();
@@ -137,7 +138,7 @@ pub fn paint(p: &Painter, rect: Rect, feet: f32, time: f32, scene: Scene) {
                 let pink = [rgb(255, 184, 206), rgb(255, 202, 219), rgb(248, 166, 195)][i % 3];
                 p.circle_filled(pos2(x + sway, y), 11.0 + 12.0 * noise(i, 13.0), pink);
             }
-            petals(p, rect, time, 26, rgb(255, 160, 192));
+            petals(p, rect, time, blown, 26, rgb(255, 160, 192));
         }
         Scene::Meadow => {
             gradient(p, rect, rect.top(), horizon, rgb(184, 225, 255), rgb(238, 249, 255));

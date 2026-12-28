@@ -64,11 +64,13 @@ cannot read addresses on this PC or your local network.
 cargo run --release
 ```
 
-The three outfit models (`ume.vrm`, `ume_cloth2.vrm`, `ume_cloth3.vrm`) are built into the program, so
-anyone you give the `.exe` to gets them too.
-The first time, click the round button at the top right, paste your Sarvam API key and press
-**Start talking**. The key is saved encrypted for your Windows account, and she connects by herself
-from then on. **Change key** deletes it. The window has a fixed size.
+The outfit models (`ume.vrm`, `ume_cloth2.vrm`, `ume_cloth3.vrm`) are built into the program, so
+anyone you give the `.exe` to gets them too. If `ume_simple_outfit.vrm` is in the same folder when you
+build, it is included as a fourth outfit, "Simple outfit".
+The first time, a setup window opens. It asks for your Sarvam API key (or the free trial, in installer
+builds) your name and your language, and shows a few tips. The key is saved encrypted for your Windows account,
+and she connects by herself from then on. In settings, **Change key** deletes it and **Open setup
+again** brings the setup back. The main window has a fixed size.
 
 ## Build the installer
 
@@ -80,6 +82,11 @@ This makes `dist/VRTalk-Setup-<version>.msi`, which installs **VRTalk - Assistan
 menu and desktop shortcuts, for the current user and without administrator rights. It needs WiX 5; the
 two commands to install it are at the top of [the script](installer/build.ps1). The icon is a picture
 of Ume herself, made by [make_art.py](installer/make_art.py).
+
+### Free trial in installer builds
+
+If `installer/trial.key` exists (git ignores it), the installer build offers a free trial of 100
+typed messages an hour. Voice, her replies, chess and her steps on the screen are not counted. Builds made with `cargo` directly have no trial.
 
 ## Using it
 
@@ -132,3 +139,38 @@ messages in a row after 90 seconds of quiet.
 ```powershell
 cargo test
 ```
+
+## Android (test version)
+
+Ume with typed chat, voice, all outfits, chess, notes and memory, for phones with Android 9 or newer (64-bit ARM).
+Alarms also ring while the app is closed, if you allow notifications. It has no free trial, so it needs your own
+Sarvam key. The button at the top right opens outfits, light, chess and the other settings.
+
+Touch her and she reacts: pat her head, poke her cheek, give her hand a high five, tickle her feet. She says something
+about it at most every eight seconds, which uses your Sarvam key like any other reply.
+
+Pinch to zoom in on her or the chess board, drag to move the picture, and double-tap (or pinch back) to see all again.
+
+**Screen help** (Android 11 or newer): ask her to do something on your phone and answer yes. The first time, Android
+has you turn on *Ume: help on the screen* in its accessibility settings. If that is greyed out, open Android's App info
+for VRTalk, tap the three dots and choose *Allow restricted settings*.
+
+- A bar at the top says "Ume is using your screen", with **Stop**. Turning the screen off also stops her.
+- She taps, swipes, types and opens apps. Risky steps (sending, calling, paying, deleting and the like) wait for
+  **Allow** or a spoken "yes", and so does every touch in Android's permission and install screens. Opening, searching,
+  playing and easily undone changes go ahead by themselves. *Ask before every step* in the settings asks for everything.
+- **Live voice**: while she works the microphone stays open (Android shows a notification) and each sentence goes to
+  Sarvam. It closes while she speaks or anything else plays; tap **Talk** to speak anyway, or **Mic on** to turn it off.
+- Pictures of the screen, and the names of its buttons and text on them, go to Sarvam and are not saved. Password boxes
+  are not read or filled in. Protected screens, such as many banking apps, come out black in the pictures, but the names
+  of their buttons may still be read, so close anything private first.
+- She can make mistakes or misjudge a risk. Keep an eye on her.
+
+Building it needs the Android SDK (platform 35, build-tools 35.0.0, an NDK), JDK 17 and
+`rustup target add aarch64-linux-android`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File android/build.ps1
+```
+
+The result is `dist/VRTalk-<version>.apk`.

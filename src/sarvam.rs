@@ -38,6 +38,10 @@ impl Language {
         }
     }
 
+    pub fn from_code(code: &str) -> Option<Language> {
+        Self::ALL.into_iter().find(|l| l.code() == code)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Language::English => "English",
@@ -111,17 +115,25 @@ pub struct Sarvam {
     http: Client,
     key: String,
     base: String,
+    /// Using the key that came with the app, with which typed messages are limited.
+    pub trial: bool,
 }
 
 impl Sarvam {
     pub fn new(key: &str) -> Result<Self, ApiError> {
-        let http = Client::builder()
+        let http = crate::net::client()
             .timeout(Duration::from_secs(90))
             // Plain HTTP is only for the local mock server in the tests.
             .https_only(!cfg!(test))
             .build()
             .map_err(|e| ApiError::new(e.to_string()))?;
-        Ok(Sarvam { http, key: key.trim().to_string(), base: BASE.to_string() })
+        Ok(Sarvam { http, key: key.trim().to_string(), base: BASE.to_string(), trial: false })
+    }
+
+    /// With the key that comes with installer builds.
+    pub fn trial() -> Result<Self, ApiError> {
+        let key = crate::trial::key().ok_or_else(|| ApiError::new("This build has no free trial."))?;
+        Ok(Sarvam { trial: true, ..Self::new(&key)? })
     }
 
     #[cfg(test)]

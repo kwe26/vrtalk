@@ -35,6 +35,8 @@ pub struct Panel {
     corner: Option<Corner>,
     name: String,
     draft: String,
+    /// On the free trial, where typed messages are limited.
+    trial: bool,
     /// The conversation: who (true for the user) and what. Carried on from the main window.
     lines: Vec<(bool, String)>,
     /// Where this session's talk begins.
@@ -63,6 +65,7 @@ impl Panel {
             corner: None,
             name,
             draft: String::new(),
+            trial: false,
             lines: Vec::new(),
             from: 0,
             done: Vec::new(),
@@ -96,12 +99,13 @@ impl Panel {
     ) -> Result<Panel, String> {
         let corner = Corner::take(SIZE[0], SIZE[1], ctx.pixels_per_point())?;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} is using your screen", capitalised(&name))));
+        let trial = api.trial;
         let wake = ctx.clone();
         let agent = takeover::start(api, Desktop::default(), name.clone(), language, speak, store, move || wake.request_repaint());
         let go = "Yes, you can use my screen now. Please do what I just asked.";
         let _ = agent.tell.send(ToHer::Text(go.into()));
         let from = lines.len();
-        Ok(Panel { agent: Some(agent), corner: Some(corner), lines, from, ..Panel::empty(name) })
+        Ok(Panel { trial, agent: Some(agent), corner: Some(corner), lines, from, ..Panel::empty(name) })
     }
 
     /// What was said while she had the screen, and what she did there.
@@ -137,8 +141,15 @@ impl Panel {
     }
 
     fn send_draft(&mut self) {
-        let text = std::mem::take(&mut self.draft).trim().to_string();
+        let text = self.draft.trim().to_string();
         if !text.is_empty() {
+            if self.trial {
+                if let Err(full) = crate::trial::count() {
+                    self.error = Some(full);
+                    return;
+                }
+            }
+            self.draft.clear();
             self.lines.push((true, text.clone()));
             // Saying something answers a waiting question with "no".
             self.ask = None;

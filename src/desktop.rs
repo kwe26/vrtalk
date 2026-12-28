@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmFlush, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -70,6 +70,14 @@ fn own_window() -> Option<HWND> {
     let mut window: HWND = std::ptr::null_mut();
     unsafe { EnumWindows(Some(found), (&raw mut window) as LPARAM) };
     (!window.is_null()).then_some(window)
+}
+
+/// Rounds the corners of the borderless setup window (Windows 11; older versions keep them square).
+pub fn round_corners() {
+    if let Some(window) = own_window() {
+        let round = DWMWCP_ROUND;
+        unsafe { DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const round).cast(), size_of_val(&round) as u32) };
+    }
 }
 
 /// The app window shrunk into the bottom right corner, left out of her own screenshots. Dropping it puts
@@ -390,6 +398,7 @@ impl Screen for Desktop {
                 let step = if *down { -120 } else { 120 };
                 send(&[mouse(MOUSEEVENTF_WHEEL, step * *notches as i32)])?;
             }
+            Action::App(_) => return Err("press win and type its name instead".into()),
             Action::Type(text) => {
                 self.focus_target()?;
                 for unit in text.encode_utf16() {
@@ -443,5 +452,21 @@ impl Screen for Desktop {
         sleep(Duration::from_millis(600));
         self.remember_target();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "captures the real screen; only its size is checked, nothing is saved"]
+    fn the_screen_can_be_captured() {
+        let shot = Desktop::default().capture().unwrap();
+        assert!(shot.width > 0 && shot.width <= 1600 && shot.height > 0 && shot.jpeg.len() > 1000);
+        println!("{}x{}, {} KB, {} controls", shot.width, shot.height, shot.jpeg.len() / 1024, shot.elements.len());
+        let mut kinds = std::collections::BTreeMap::new();
+        shot.elements.iter().for_each(|e| *kinds.entry(e.kind).or_insert(0) += 1);
+        println!("{kinds:?}");
     }
 }

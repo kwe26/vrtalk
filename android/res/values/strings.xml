@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="screen_name">Ume: help on the screen</string>
+    <string name="screen_short">Lets Ume see and tap when you say yes</string>
+    <string name="screen_about">When you ask Ume to do something on your phone and answer yes, she can see the screen and tap, type and open apps for you. While she does, a bar with a Stop button is shown. Pictures of the screen and the names of its buttons are sent to Sarvam to work out the next step. At all other times this does nothing.</string>
+</resources>

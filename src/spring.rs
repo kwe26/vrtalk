@@ -16,6 +16,32 @@ struct Tip {
     before: Vec3,
 }
 
+/// The wind at the height of a gust, as VRoid Studio's sliders have it: X -0.158, Y -0.392, Z -0.5.
+/// X is the other way round here. It comes mostly from the front, so her hair streams back.
+const WIND: Vec3 = Vec3::new(0.158, -0.392, -0.5);
+
+/// Air moving past her.
+#[derive(Clone, Copy, Default)]
+pub struct Wind {
+    /// 0 is still air, 1 the height of a gust.
+    pub strength: f32,
+    pub time: f32,
+}
+
+impl Wind {
+    /// The push at a place. It runs over her in waves, so that strands move one after another.
+    fn at(&self, place: Vec3, size: f32) -> Vec3 {
+        if self.strength <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let place = place / size;
+        let wave = self.time * 3.6 - place.x * 5.0 - place.y * 3.0;
+        let flutter = 0.85 + 0.2 * wave.sin() + 0.1 * (wave * 2.3 + place.z * 7.0).sin();
+        let across = Vec3::X * 0.08 * (self.time * 1.9 + place.y * 5.0).sin();
+        (WIND + across) * flutter * self.strength
+    }
+}
+
 #[derive(Default)]
 pub struct Springs {
     /// One entry per joint of every chain, in model order. Empty until the first frame.
@@ -57,6 +83,8 @@ impl Springs {
         order: &[usize],
         world: &mut [Mat4],
         legs: &[Capsule],
+        wind: Wind,
+        size: f32,
         dt: f32,
         // A bone's own rest rotation, normally the model's; posing may drape some differently.
         rest_of: impl Fn(usize) -> Quat,
@@ -99,11 +127,16 @@ impl Springs {
                     self.tips.push(Tip { now: rest_tip, before: rest_tip });
                 }
                 let mut tip = self.tips[slot];
+                let mut air = wind.at(rest_tip, size) * STEP;
+                if spring.near_legs {
+                    // Pressed back any harder, the front of a skirt would sink into her legs.
+                    air.z *= 0.25;
+                }
                 for _ in 0..steps {
                     let inertia = (tip.now - tip.before) * (1.0 - joint.drag.max(MIN_DRAG));
                     let pull = styled * axis * joint.stiffness * STEP;
                     let weight = joint.gravity * STEP;
-                    let mut moved = tip.now + inertia + pull + weight;
+                    let mut moved = tip.now + inertia + pull + weight + air;
                     moved = keep_length(head, moved, length, rest_tip);
                     for capsule in colliders(spring, &body, legs) {
                         moved = capsule.push(moved, joint.radius);

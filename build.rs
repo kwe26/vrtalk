@@ -1,7 +1,11 @@
 //! Puts the icon, name and version into the .exe, for Explorer, the taskbar and Task Manager. The
 //! resource file is written directly, so no Windows SDK tools are needed.
 
+use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
+
+#[path = "src/seal.rs"]
+mod seal;
 
 const NAME: &str = "VRTalk - Assistant from Ume";
 
@@ -70,7 +74,45 @@ fn version_info() -> Vec<u8> {
     ])
 }
 
+/// 32 unpredictable bytes: RandomState is seeded by the operating system.
+fn random() -> [u8; 32] {
+    let mut out = [0; 32];
+    for (i, part) in out.chunks_mut(8).enumerate() {
+        part.copy_from_slice(&RandomState::new().hash_one((i, std::time::SystemTime::now())).to_le_bytes());
+    }
+    out
+}
+
+/// The trial key goes in, encrypted, only when installer/build.ps1 says where it is.
+fn trial() {
+    println!("cargo:rerun-if-env-changed=VRTALK_TRIAL_KEY_FILE");
+    println!("cargo:rerun-if-changed=src/seal.rs");
+    let sealed = std::env::var("VRTALK_TRIAL_KEY_FILE").ok().filter(|p| !p.is_empty()).map(|path| {
+        println!("cargo:rerun-if-changed={path}");
+        let mut key = std::fs::read_to_string(path).expect("the trial key file").trim().as_bytes().to_vec();
+        assert!(!key.is_empty(), "the trial key file is empty");
+        let (one, two) = (random(), random());
+        let opener: [u8; 32] = std::array::from_fn(|i| one[i] ^ two[i]);
+        seal::chacha20(&opener, &[0; 12], 1, &mut key);
+        format!("Some((&{key:?}, &{one:?}, &{two:?}))")
+    });
+    let code = format!("const SEALED: Option<(&[u8], &[u8; 32], &[u8; 32])> = {};", sealed.as_deref().unwrap_or("None"));
+    std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("trial.rs"), code).unwrap();
+}
+
+/// The optional fourth outfit is built in whenever its file is there. Cargo looks again at every
+/// build while it is missing.
+fn simple_outfit() {
+    let file = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("ume_simple_outfit.vrm");
+    println!("cargo:rerun-if-changed={}", file.display());
+    let value = if file.exists() { format!("Some(include_bytes!({:?}))", file.display().to_string()) } else { "None".into() };
+    let code = format!("const SIMPLE: Option<&[u8]> = {value};");
+    std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("simple_outfit.rs"), code).unwrap();
+}
+
 fn main() {
+    trial();
+    simple_outfit();
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {

@@ -67,7 +67,7 @@ fn get(http: &Client, url: &str, query: &[(&str, &str)]) -> Result<Value, String
 }
 
 fn lookup(services: &Services, city: Option<&str>) -> Result<String, String> {
-    let http = Client::builder()
+    let http = crate::net::client()
         .timeout(Duration::from_secs(15))
         .user_agent("vrtalk")
         .https_only(!cfg!(test))

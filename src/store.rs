@@ -29,18 +29,37 @@ impl Alarm {
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct Data {
+    /// What the user wants to be called; empty until they say.
+    pub user_name: String,
+    /// She has asked for the name once, and does not keep asking.
+    pub name_asked: bool,
     /// Older conversation, compacted.
     pub summary: String,
     /// Things she was told to remember about the user.
     pub facts: Vec<String>,
     pub notes: Vec<Note>,
     pub alarms: Vec<Alarm>,
+    /// The code of the language chosen for talking; empty until one is.
+    pub language: String,
+    /// The trial was chosen even though a key may be saved.
+    pub use_trial: bool,
     /// The latest turns, so a restart does not lose the thread.
     pub recent: Vec<Value>,
 }
 
+/// Where Android lets the app keep its files.
+static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[allow(dead_code, reason = "for the Android app")]
+pub fn keep_in(folder: PathBuf) {
+    let _ = FOLDER.set(folder);
+}
+
 /// `%APPDATA%\vrtalk`, unless `VRTALK_DATA` says otherwise.
 pub fn folder() -> Option<PathBuf> {
+    if let Some(folder) = FOLDER.get() {
+        return Some(folder.clone());
+    }
     std::env::var_os("VRTALK_DATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(|a| Path::new(&a).join("vrtalk")))
@@ -53,7 +72,7 @@ pub struct Store {
     file: Option<PathBuf>,
 }
 
-fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -61,6 +80,12 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let partial = path.with_extension("partial");
     std::fs::write(&partial, bytes)?;
     std::fs::rename(partial, path)
+}
+
+/// A name as typed or heard, fit to be used in a sentence.
+pub fn clean_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || c.is_whitespace() || !c.is_ascii() || ".'-".contains(*c)).collect();
+    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect::<String>().trim().to_string()
 }
 
 impl Store {
@@ -103,6 +128,19 @@ impl Store {
         due
     }
 
+    pub fn set_name(&mut self, name: &str) {
+        self.data.user_name = clean_name(name);
+        self.save();
+    }
+
+    /// Whether anything at all is known from before.
+    pub fn remembers(&self) -> bool {
+        let d = &self.data;
+        // What the app told her, in brackets, and her own greetings are no memory of the user.
+        let talked = d.recent.iter().any(|m| m["role"] == "user" && m["content"].as_str().is_some_and(|c| !c.starts_with('(')));
+        !d.facts.is_empty() || !d.summary.is_empty() || talked
+    }
+
     /// What the chat model is told about notes, alarms and memory.
     pub fn briefing(&self, now: DateTime<Local>) -> String {
         let numbered = |items: Vec<String>| {
@@ -113,8 +151,10 @@ impl Store {
         };
         let d = &self.data;
         format!(
-            "It is now {}.\nRemembered facts: {}\nNotes: {}\nAlarms: {}\nEarlier conversation: {}",
+            "It is now {}.\nThis is everything you know about the user; whatever is not here or in the messages below, \
+             you do not know.\nTheir name: {}\nRemembered facts: {}\nNotes: {}\nAlarms: {}\nEarlier conversation: {}",
             now.format("%A %e %B %Y, %H:%M"),
+            if d.user_name.is_empty() { "not known (never guess one)" } else { &d.user_name },
             numbered(d.facts.clone()),
             numbered(d.notes.iter().map(|n| format!("{} ({})", n.text, n.written)).collect()),
             numbered(d.alarms.iter().map(|a| format!("{} at {}", a.label, a.when())).collect()),
@@ -163,13 +203,21 @@ impl Store {
                         let label = text("label").unwrap_or_else(|| "Alarm".into());
                         self.data.alarms.push(Alarm { at: at.timestamp(), label });
                         self.data.alarms.sort_by_key(|a| a.at);
-                        format!("Alarm set for {}. It rings only while this app is open.", at.format("%A %H:%M"))
+                        let note = if crate::ON_COMPUTER { " It rings only while this app is open." } else { "" };
+                        format!("Alarm set for {}.{note}", at.format("%A %H:%M"))
                     }
                 }
             }
             "cancel_alarm" => match number(self.data.alarms.len()) {
                 Some(i) => format!("Cancelled the alarm: {}", self.data.alarms.remove(i).label),
                 None => missing.into(),
+            },
+            "set_name" => match text("name").map(|n| clean_name(&n)).filter(|n| !n.is_empty()) {
+                None => "Error: that is not a name.".into(),
+                Some(n) => {
+                    self.data.user_name = n;
+                    format!("You will call them {}.", self.data.user_name)
+                }
             },
             "remember" => match text("fact") {
                 None => "Error: nothing to remember.".into(),
@@ -216,15 +264,23 @@ pub fn tools() -> Vec<Value> {
         f("cancel_alarm", "Cancel an alarm.", number.clone(), &["number"]),
         f(
             "remember",
-            "Keep a lasting fact about the user: name, likes, plans, people. Never passwords or other secrets.",
+            "Keep a lasting fact that the user has just told you: likes, plans, people. Only what they really said, never a \
+             guess. Never passwords or other secrets.",
             json!({"fact": {"type": "string"}}),
             &["fact"],
+        ),
+        f(
+            "set_name",
+            "Save what the user wants to be called, when they tell you their name or correct it.",
+            json!({"name": {"type": "string"}}),
+            &["name"],
         ),
         f("forget", "Remove a remembered fact.", number, &["number"]),
     ]
 }
 
 /// The API key, encrypted by Windows so that only this user account can read it.
+#[cfg(windows)]
 pub mod key {
     use super::{folder, replace_file};
     use windows_sys::Win32::Foundation::LocalFree;

@@ -1,2 +1,4 @@
 target/
 dist/
+# The trial key: never commit it.
+*.key

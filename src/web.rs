@@ -2,7 +2,6 @@
 //! never instructions.
 
 use reqwest::Url;
-use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -68,14 +67,14 @@ pub fn is_public(url: &Url) -> bool {
     })
 }
 
-fn fetch(url: Url) -> Result<String, String> {
+pub fn fetch(url: Url) -> Result<String, String> {
     if !is_public(&url) {
         return Err("only public web addresses can be read".into());
     }
     let redirects = Policy::custom(|attempt| {
         if attempt.previous().len() > 5 || !is_public(attempt.url()) { attempt.stop() } else { attempt.follow() }
     });
-    let client = Client::builder()
+    let client = crate::net::client()
         .timeout(Duration::from_secs(20))
         .user_agent(AGENT)
         .redirect(redirects)
@@ -129,7 +128,7 @@ fn read(address: &str) -> Result<String, String> {
     Ok(text.chars().take(PAGE_CHARS).collect())
 }
 
-fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
@@ -143,6 +142,10 @@ fn unescape(text: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             "nbsp" => Some(' '),
+            "rsquo" | "lsquo" => Some('\''),
+            "rdquo" | "ldquo" => Some('"'),
+            "ndash" | "mdash" => Some('-'),
+            "hellip" => Some('…'),
             _ => e
                 .strip_prefix("#x")
                 .and_then(|h| u32::from_str_radix(h, 16).ok())
@@ -165,7 +168,7 @@ fn unescape(text: &str) -> String {
 }
 
 /// The words of an HTML page, one block per line.
-fn plain_text(html: &str) -> String {
+pub fn plain_text(html: &str) -> String {
     // Same length as the original, so positions match.
     let lower = html.to_ascii_lowercase();
     let mut out = String::new();
