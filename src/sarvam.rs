@@ -9,13 +9,13 @@ const BASE: &str = "https://api.sarvam.ai";
 pub const CHAT_MODEL: &str = "sarvam-105b";
 /// Reads screenshots; the cheapest DeepSeek on Sarvam that takes images.
 pub const VISION_MODEL: &str = "deepseekv4.1-flash-1214";
-/// The voice is always Ritu. Bulbul v4 Flash has Ritu for English and Hindi but not for Odia,
-/// which therefore uses her v3 voice.
+/// The voice is always Ritu. There is no Odia persona of hers, but her English one speaks Odia too:
+/// the voice and the language are chosen separately.
 fn voice(language: Language) -> (&'static str, &'static str) {
     match language {
         Language::English => ("bulbul:v4-flash", "ritu_en_edtech"),
         Language::Hindi => ("bulbul:v4-flash", "ritu_hi_conversation"),
-        Language::Odia => ("bulbul:v3", "ritu"),
+        Language::Odia => ("bulbul:v4-flash", "ritu_en_edtech"),
     }
 }
 pub const STT_MODEL: &str = "saaras:v4";
@@ -203,7 +203,14 @@ impl Sarvam {
     /// Returns WAV bytes.
     pub fn speak(&self, text: &str, language: Language, style: Style) -> Result<Vec<u8>, ApiError> {
         let text: String = text.chars().take(2500).collect();
-        let (model, speaker) = voice(language);
+        match self.speak_as(&text, language, style, voice(language)) {
+            // Should that pairing ever be refused, her older voice keeps her from falling silent.
+            Err(e) if language == Language::Odia && !e.auth => self.speak_as(&text, language, style, ("bulbul:v3", "ritu")),
+            result => result,
+        }
+    }
+
+    fn speak_as(&self, text: &str, language: Language, style: Style, (model, speaker): (&str, &str)) -> Result<Vec<u8>, ApiError> {
         let mut body = json!({
             "text": text,
             "language_code": language.code(),

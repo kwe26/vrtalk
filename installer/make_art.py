@@ -5,8 +5,9 @@ From the project folder, with a debug build:
   target/debug/vrtalk.exe --snapshot page.png --art --scene sakura --outfit skirt --gesture setup --frames 50 --hour 10
   python installer/make_art.py face.png page.png
 """
+import random
 import sys
-from PIL import Image, ImageChops, ImageEnhance, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageEnhance, ImageFont, ImageDraw, ImageFilter
 
 S = 1024
 shot = Image.open(sys.argv[1]).convert("RGB")
@@ -57,8 +58,18 @@ images[-1].save("assets/icon.ico", sizes=[(n, n) for n in sizes], append_images=
 # The first and last installer pages: the whole scene, with the text over the sky on the right.
 page = Image.open(sys.argv[2]).convert("RGB").resize((493, 312), Image.LANCZOS)
 page.save("installer/dialog.bmp")
-# The strip above the other pages, in the colours of that sky.
-banner = gradient(493, 58, (255, 222, 234), (255, 246, 240))
-small = icon.resize((48, 48), Image.LANCZOS)
-banner.paste(small, (438, 5), small)
+# The strip above the other pages: the README's header, made small. Setup writes its own title at the
+# top left and a line of help below it, so the name goes at the top right, beside the icon.
+K = 4
+banner = gradient(58 * K, 493 * K, (222, 214, 255), (255, 212, 228)).transpose(Image.ROTATE_90)
+draw = ImageDraw.Draw(banner)
+random.seed(4)
+for _ in range(16):
+    x, y, r = 493 - random.random() ** 2 * 120, random.random() * 9 - 3, 3 + random.random() * 5
+    draw.ellipse([n * K for n in (x - r, y - r, x + r, y + r)], fill=random.choice([(255, 184, 206), (255, 202, 219), (248, 166, 195)]))
+semi = ImageFont.truetype("C:/Windows/Fonts/seguisb.ttf", 12 * K)
+draw.text((430 * K, 24 * K), "VRTalk - Talk with Ume", font=semi, fill=(92, 38, 72), anchor="rs")
+small = icon.resize((46 * K, 46 * K), Image.LANCZOS)
+banner.paste(small, (439 * K, 6 * K), small)
+banner = banner.resize((493, 58), Image.LANCZOS)
 banner.save("installer/banner.bmp")

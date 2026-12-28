@@ -734,7 +734,7 @@ mod tests {
         assert!(sent[1].contains("\"tool_call_id\":\"c1\"") && sent[1].contains("Puri, India"));
         assert!(sent[1].contains("27 C") && sent[1].contains("rain"));
         assert!(sent[2].contains("\"pace\":0.86"));
-        assert!(sent[2].contains("\"language_code\":\"od-IN\"") && sent[2].contains("bulbul:v3"));
+        assert!(sent[2].contains("\"language_code\":\"od-IN\"") && sent[2].contains("bulbul:v4-flash") && sent[2].contains("ritu_en_edtech"));
         assert!(sent[3].contains("saaras:v4") && sent[3].contains("unknown") && sent[3].contains("speech.wav"));
 
         let asked = weather_server.join().unwrap();
@@ -820,6 +820,18 @@ mod tests {
         assert_eq!(store.data.summary, "The user likes tea.");
         assert!(history.len() <= KEEP_RECENT && history[0]["role"] == "user");
         assert!(store.data.recent.iter().all(|m| m["role"] != "tool"));
+    }
+
+    #[test]
+    fn odia_falls_back_to_her_older_voice() {
+        let (base, server) = mock(vec![
+            (400, r#"{"error":{"message":"speaker not available"}}"#),
+            (200, r#"{"audios":["UklGRg=="]}"#),
+        ]);
+        let api = Sarvam::with_base("test-key", base).unwrap();
+        assert_eq!(api.speak("ନମସ୍କାର", Language::Odia, Style::of("happy", false)).unwrap(), b"RIFF");
+        let sent = server.join().unwrap();
+        assert!(sent[0].contains("bulbul:v4-flash") && sent[1].contains("bulbul:v3") && !sent[1].contains("\"pitch\""));
     }
 
     #[test]

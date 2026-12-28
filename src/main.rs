@@ -29,7 +29,7 @@ use std::path::PathBuf;
 pub const APP_NAME: &str = "VRTalk - Assistant from Ume";
 
 fn main() -> eframe::Result {
-    let mut options = app::Options { art: false, hour: None, ask_screen: false, takeover: false, chess: None, close: false, dark: false, snapshot: None, outfit: None, zoom: None, gesture: None, panel: false, say: Vec::new(), posture: None, scene: None, yaw: 0.0, frames: 30 };
+    let mut options = app::Options { art: false, wide: false, hour: None, ask_screen: false, takeover: false, chess: None, close: false, dark: false, snapshot: None, outfit: None, zoom: None, gesture: None, panel: false, say: Vec::new(), posture: None, scene: None, yaw: 0.0, frames: 30 };
     // Command-line switches are for checking the rendering during development only.
     let mut args = std::env::args_os().skip(if cfg!(debug_assertions) { 1 } else { usize::MAX });
     while let Some(arg) = args.next() {
@@ -43,6 +43,7 @@ fn main() -> eframe::Result {
             Some("--yaw") => options.yaw = args.next().and_then(|a| a.to_str()?.parse().ok()).unwrap_or(0.0),
             Some("--frames") => options.frames = args.next().and_then(|a| a.to_str()?.parse().ok()).unwrap_or(30),
             Some("--art") => options.art = true,
+            Some("--wide") => (options.art, options.wide) = (true, true),
             Some("--panel") => options.panel = true,
             Some("--close") => options.close = true,
             Some("--takeover") => options.takeover = true,
@@ -59,7 +60,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default())
-            .with_inner_size(if options.art { [986.0, 624.0] } else { [400.0, 680.0] })
+            .with_inner_size(if options.wide { [1600.0, 900.0] } else if options.art { [986.0, 624.0] } else { [400.0, 680.0] })
             .with_resizable(false)
             .with_maximize_button(false),
         depth_buffer: 24,

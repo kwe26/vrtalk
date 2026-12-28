@@ -61,6 +61,8 @@ pub struct Options {
     pub close: bool,
     /// The wide picture for the installer: no controls, and her on the left from the waist up.
     pub art: bool,
+    /// The same in the shape of a video thumbnail.
+    pub wide: bool,
     /// Time of day in hours.
     pub hour: Option<f32>,
     /// Lamp off and curtains drawn.

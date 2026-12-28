@@ -2,7 +2,9 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="VRTalk - Assistant from Ume" Manufacturer="kwe26" Version="$(Version)"
            UpgradeCode="6E1B3B0C-52D7-4C55-9A0E-7F2C1D8A4B36" Scope="perUser" Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of VRTalk is already installed." />
+    <!-- A rebuild with the same version number also replaces the installed copy, file included. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of VRTalk is already installed." />
+    <Property Id="REINSTALLMODE" Value="amus" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="Ume.ico" SourceFile="assets\icon.ico" />
