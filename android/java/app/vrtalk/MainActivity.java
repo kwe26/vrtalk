@@ -44,9 +44,9 @@ import org.json.JSONObject;
 
 /** The whole app: Ume fills the screen, with the chat and the message bar over her. */
 public final class MainActivity extends Activity {
-    private static final int ACCENT = 0xFF6C5CE7, INK = 0xFF202128, MUTED = 0xFF7A7C8A, SOFT = 0xFFF3F3F7, DANGER = 0xFFD64045;
+    static final int ACCENT = 0xFF6C5CE7, INK = 0xFF202128, MUTED = 0xFF7A7C8A, SOFT = 0xFFF3F3F7, DANGER = 0xFFD64045;
     private static final int ASK_MIC = 1, ASK_ALARMS = 2;
-    private static final String[][] LANGUAGES = {
+    static final String[][] LANGUAGES = {
         {"en-IN", "English"}, {"hi-IN", "हिन्दी"}, {"bn-IN", "বাংলা"}, {"gu-IN", "ગુજરાતી"}, {"kn-IN", "ಕನ್ನಡ"}, {"ml-IN", "മലയാളം"},
         {"mr-IN", "मराठी"}, {"od-IN", "ଓଡ଼ିଆ"}, {"pa-IN", "ਪੰਜਾਬੀ"}, {"ta-IN", "தமிழ்"}, {"te-IN", "తెలుగు"},
     };
@@ -75,6 +75,7 @@ public final class MainActivity extends Activity {
     private static final int ASK_LIVE = 73;
     private boolean askedLive;
     private LinearLayout chess, question;
+    private Papers papers;
     /** She may have the screen as soon as her service is on, if that is soon. */
     private long waitingSince = -1;
     private String chessShown = "";
@@ -291,6 +292,8 @@ public final class MainActivity extends Activity {
     private void handle(JSONObject news) throws JSONException {
         if (news.has("me")) bubble(news.getString("me"), true);
         if (news.has("ume")) bubble(news.getString("ume"), false);
+        if (news.has("card")) papers.show(news.optJSONObject("card"));
+        if (news.has("open")) papers.open(news.getString("open"));
         if (news.has("hush")) sound.hush();
         if (news.has("felt")) ume.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
         if (news.optString("screen").equals("give")) giveScreen();
@@ -331,6 +334,10 @@ public final class MainActivity extends Activity {
         question.setPadding(0, 0, 0, dp(8));
         question.setVisibility(View.GONE);
         all.addView(question);
+        papers = new Papers(this);
+        LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(-1, -2);
+        wide.setMargins(dp(12), 0, dp(12), dp(8));
+        all.addView(papers, wide);
         status = text("", 13, MUTED);
         status.setBackground(shape(0xF2FFFFFF, 12));
         status.setPadding(dp(12), dp(6), dp(12), dp(6));
@@ -408,6 +415,15 @@ public final class MainActivity extends Activity {
         if (request != ASK_MIC) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) toggleMic();
         else problem = "To speak to Ume, allow the microphone in Android's settings for VRTalk.";
+    }
+
+    @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
+        if (!papers.answered(request, result, data)) super.onActivityResult(request, result, data);
+    }
+
+    void trouble(String what) {
+        problem = what;
+        showStatus();
     }
 
     private void showMic() {
@@ -521,7 +537,7 @@ public final class MainActivity extends Activity {
         hideKeyboard();
     }
 
-    private void hideKeyboard() {
+    void hideKeyboard() {
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(setup.getWindowToken(), 0);
         words.clearFocus();
     }
@@ -723,7 +739,7 @@ public final class MainActivity extends Activity {
         return s;
     }
 
-    private Button chip(String s, boolean chosen, Runnable run) {
+    Button chip(String s, boolean chosen, Runnable run) {
         Button b = button(s, chosen ? ACCENT : SOFT, chosen ? Color.WHITE : INK);
         b.setBackground(pressed(chosen ? ACCENT : SOFT, 20));
         b.setTextSize(15);
@@ -761,7 +777,7 @@ public final class MainActivity extends Activity {
 
     // ---- Pieces
 
-    private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+    int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
     private static FrameLayout.LayoutParams fill() { return new FrameLayout.LayoutParams(-1, -1); }
 
@@ -777,7 +793,7 @@ public final class MainActivity extends Activity {
         return l;
     }
 
-    private TextView text(String s, float size, int color) {
+    TextView text(String s, float size, int color) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(size);
@@ -791,7 +807,7 @@ public final class MainActivity extends Activity {
         return t;
     }
 
-    private EditText field(String hint, int type) {
+    EditText field(String hint, int type) {
         EditText e = new EditText(this);
         e.setHint(hint);
         e.setInputType(type);
@@ -819,7 +835,7 @@ public final class MainActivity extends Activity {
         return b;
     }
 
-    private ImageButton round(int icon, int fill, int ink, String about) {
+    ImageButton round(int icon, int fill, int ink, String about) {
         ImageButton b = new ImageButton(this);
         b.setImageResource(icon);
         b.setImageTintList(ColorStateList.valueOf(ink));
@@ -828,14 +844,14 @@ public final class MainActivity extends Activity {
         return b;
     }
 
-    private GradientDrawable shape(int color, float radius) {
+    GradientDrawable shape(int color, float radius) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(radius));
         return d;
     }
 
-    private RippleDrawable pressed(int color, float radius) {
+    RippleDrawable pressed(int color, float radius) {
         return new RippleDrawable(ColorStateList.valueOf(0x30000000), shape(color, radius), null);
     }
 }

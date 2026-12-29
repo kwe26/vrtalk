@@ -17,6 +17,7 @@ use crate::scene::{self, Scene};
 use crate::outfit::Outfit;
 use crate::bloom::Bloom;
 use crate::panel::{Look, Panel};
+use crate::papers::Papers;
 use crate::setup::{self, Outcome, Setup};
 use crate::vrm::Model;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, vec2};
@@ -45,7 +46,7 @@ const LOOK_AFTER: f32 = 0.7;
 pub(crate) const ACCENT: Color32 = Color32::from_rgb(108, 92, 231);
 pub(crate) const INK: Color32 = Color32::from_rgb(32, 33, 40);
 pub(crate) const MUTED: Color32 = Color32::from_rgb(122, 124, 138);
-const SOFT: Color32 = Color32::from_rgb(243, 243, 247);
+pub(crate) const SOFT: Color32 = Color32::from_rgb(243, 243, 247);
 const EDGE: Color32 = Color32::from_rgb(228, 228, 235);
 pub(crate) const DANGER: Color32 = Color32::from_rgb(214, 64, 69);
 
@@ -67,6 +68,8 @@ pub struct Options {
     pub panel: bool,
     /// Show her asking for the screen.
     pub ask_screen: bool,
+    /// Show the document card at a step such as "where:extract".
+    pub document: Option<String>,
     /// Show the screen-help panel, without giving her the screen.
     pub takeover: bool,
     /// Begin with a gust of wind.
@@ -177,6 +180,8 @@ pub struct App {
     chess: Option<chess::Game>,
     /// Set while she has the screen; the window is then only her control panel.
     panel: Option<Panel>,
+    /// The document card.
+    papers: Papers,
     /// She has asked to use the screen and not yet had an answer.
     screen_asked: bool,
     /// The user agreed; the panel opens on this frame.
@@ -248,7 +253,7 @@ pub(crate) fn card(radius: u8) -> Frame {
 }
 
 #[derive(Clone, Copy)]
-enum Icon {
+pub(crate) enum Icon {
     Menu,
     Close,
     Mic,
@@ -257,7 +262,7 @@ enum Icon {
 }
 
 /// A round button with a hand-drawn icon, so it looks the same on every system.
-fn round_button(ui: &mut egui::Ui, icon: Icon, size: f32, fill: Color32, ink: Color32, tip: &str) -> egui::Response {
+pub(crate) fn round_button(ui: &mut egui::Ui, icon: Icon, size: f32, fill: Color32, ink: Color32, tip: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
     let response = response.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     let enabled = ui.is_enabled();
@@ -380,6 +385,10 @@ fn shape(ctx: &egui::Context, size: [f32; 2], title_bar: bool) {
     }
 }
 
+fn api(trial: bool, key: &str) -> Result<Sarvam, ApiError> {
+    if trial { Sarvam::trial() } else { Sarvam::new(key) }
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
         install_fonts(&cc.egui_ctx);
@@ -450,6 +459,7 @@ impl App {
             eye: Vec3::new(0.0, 0.9, 4.0),
             chess: None,
             panel: None,
+            papers: options.document.as_deref().map(Papers::preview).unwrap_or_default(),
             screen_asked: false,
             screen_granted: false,
             games: 0,
@@ -571,7 +581,7 @@ impl App {
     }
 
     fn api(&self) -> Result<Sarvam, ApiError> {
-        if self.trial { Sarvam::trial() } else { Sarvam::new(&self.key) }
+        api(self.trial, &self.key)
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
@@ -672,6 +682,7 @@ impl App {
             curtains_open: self.curtains_open,
             close_up: self.close_up,
             screen_asked: self.screen_asked,
+            document: self.papers.desk.brief(),
             chess: self.chess.as_ref().map(|g| g.result.map_or_else(|| g.turn().description, |r| format!("It is over: {r}."))),
         }
     }
@@ -837,11 +848,14 @@ impl App {
                         self.error = None;
                     }
                 }
-                Event::Reply(Tagged { mood, posture, scene, outfit, lamp, curtains_open, close_up, wind, chess, screen, cues, text }) => {
+                Event::Reply(Tagged { mood, posture, scene, outfit, lamp, curtains_open, close_up, wind, chess, screen, document, cues, text }) => {
                     if wind {
                         self.gust = 0.0;
                     }
                     self.screen_asked |= screen && self.panel.is_none() && !self.screen_granted;
+                    if let Some(ask) = document {
+                        self.papers.desk.asked(ask);
+                    }
                     if let Some(outfit) = outfit {
                         self.wear(outfit);
                     }
@@ -956,6 +970,12 @@ impl App {
             self.initiate_with(&format!("the alarm '{labels}' just went off; tell the user now"));
         }
 
+        if !self.busy && self.playback.is_none() && self.brain.is_some() && self.panel.is_none() && self.recorder.is_none() {
+            if let Some(result) = self.papers.desk.tell() {
+                self.request(Prompt::Document(result));
+            }
+        }
+
         // Later emotions in a reply arrive as she gets to them.
         let progress = match &self.playback {
             Some(p) => p.progress(),
@@ -969,7 +989,7 @@ impl App {
 
         // Left alone for a few minutes, she goes to sit on her bed. This costs no requests.
         let idle = !self.busy && self.playback.is_none() && self.recorder.is_none() && self.draft.is_empty();
-        if !self.bored && idle && self.panel.is_none() && self.chess.is_none() && self.snapshot.is_none() && self.last_user.elapsed().as_secs_f32() > BORED_SECONDS {
+        if !self.bored && idle && !self.papers.desk.engaged() && self.panel.is_none() && self.chess.is_none() && self.snapshot.is_none() && self.last_user.elapsed().as_secs_f32() > BORED_SECONDS {
             self.bored = true;
             let pastime = if Local::now().second() % 2 == 0 { "read" } else { "sit" };
             self.move_to(Some(pastime), Some(Scene::Study));
@@ -999,6 +1019,7 @@ impl App {
             && self.panel.is_none()
             && self.brain.is_some()
             && quiet
+            && !self.papers.desk.engaged()
             && self.chess.is_none()
             && self.unanswered < MAX_UNANSWERED
             && self.last_activity.elapsed().as_secs_f32() > IDLE_SECONDS
@@ -1511,6 +1532,7 @@ impl App {
             }
         }
         if forget_all {
+            self.papers.desk.forget();
             self.chat.clear();
             self.cues.clear();
             if self.brain.is_some() {
@@ -1598,6 +1620,10 @@ impl App {
                             }
                         });
                     });
+                }
+                if !self.panel_open {
+                    let (trial, key) = (self.trial, self.key.clone());
+                    self.papers.show(ui, move || api(trial, &key));
                 }
                 self.message_bar(ui, width);
             });
@@ -1694,6 +1720,8 @@ impl eframe::App for App {
             shape(ui.ctx(), SIZE, true);
         }
         self.poll();
+        let (trial, key) = (self.trial, self.key.clone());
+        self.papers.tick(ui.ctx(), move || api(trial, &key));
         self.tick();
         if std::mem::take(&mut self.screen_granted) {
             self.give_screen(&ui.ctx().clone());

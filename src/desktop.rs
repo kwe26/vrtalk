@@ -55,7 +55,7 @@ fn is_ours(window: HWND) -> bool {
 }
 
 /// The app's own window, found by its title: the windowing library keeps hidden helper windows too.
-fn own_window() -> Option<HWND> {
+pub fn own_window() -> Option<HWND> {
     unsafe extern "system" fn found(window: HWND, out: LPARAM) -> i32 {
         unsafe {
             let mut title = [0u16; 64];

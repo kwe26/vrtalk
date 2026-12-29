@@ -5,8 +5,9 @@ use crate::chess::Game;
 use crate::room;
 use crate::brain::{self, Brain, Event, Prompt, Request, Settings, Tagged};
 use crate::gesture::{HOLD_SECONDS, seated};
+use crate::documents::{self, Desk, Source, Tool};
 use crate::outfit::Outfit;
-use crate::sarvam::{Language, Sarvam};
+use crate::sarvam::{ApiError, Language, Sarvam};
 use crate::scene::Scene;
 use crate::store::{self, Store};
 use crate::takeover::{self, Agent, FromHer, Screen, ToHer};
@@ -233,6 +234,9 @@ pub struct App {
     announce: Vec<String>,
     chess: Option<Game>,
     games: u32,
+    /// The document card, and what of it Java was last told.
+    desk: Desk,
+    card: String,
     /// She has asked to use the screen and waits for the answer.
     screen_asked: bool,
     /// At work on the screen.
@@ -276,6 +280,8 @@ impl App {
             choices,
             careful: kept["careful"].as_bool().unwrap_or(false),
             screen_asked: false,
+            desk: Desk::default(),
+            card: "null".into(),
             agent: None,
             talked: Vec::new(),
             done: Vec::new(),
@@ -356,6 +362,10 @@ impl App {
 
     /// Something chosen in the settings.
     pub fn choose(&mut self, what: &str, value: &str) {
+        if let Some(what) = what.strip_prefix("doc-") {
+            self.document(what, value);
+            return;
+        }
         let on = value == "true";
         match what {
             "speak" => {
@@ -419,6 +429,90 @@ impl App {
         }
         let kept = json!({"speak": self.speak, "initiate": self.initiate, "glow": self.view.glow, "careful": self.careful, "outfit": self.view.outfit.tag()});
         let _ = store::replace_file(&self.choices, kept.to_string().as_bytes());
+    }
+
+    /// Something pressed on the document card.
+    fn document(&mut self, what: &str, value: &str) {
+        self.attended();
+        match what {
+            "tool" => {
+                if let Some(tool) = Tool::from_tag(value) {
+                    self.desk.choose(tool);
+                }
+            }
+            "language" => {
+                if let Some(language) = Language::from_code(value) {
+                    self.desk.language(language);
+                }
+            }
+            "details" => {
+                self.desk.details = value.into();
+                // Java wrote it itself; showing the card anew would close the keyboard.
+                self.card = self.desk.card().to_string();
+            }
+            "camera" => {
+                self.desk.camera();
+                self.out.push(json!({"open": "camera"}));
+            }
+            "upload" => self.out.push(json!({"open": "upload"})),
+            "nothing" if self.desk.photos.is_empty() => self.desk.nothing_came(),
+            "done" => self.desk.photos_done(),
+            "back" => self.desk.back(),
+            "close" => self.desk.close(),
+            "another" => self.desk.another(),
+            "again" => self.desk.again(),
+            "more" => self.desk.more(),
+            "start" => self.work_on_document(),
+            _ => {}
+        }
+    }
+
+    fn work_on_document(&mut self) {
+        let api = self.api.clone().ok_or_else(|| ApiError { message: "Add your Sarvam key first.".into(), auth: false });
+        self.desk.begin(api, || {});
+    }
+
+    /// The document the user chose.
+    pub fn got_document(&mut self, file: Result<documents::File, String>) {
+        self.attended();
+        self.desk.got(file);
+    }
+
+    /// A photographed page, already made fit to be sent.
+    pub fn got_photo(&mut self, page: Result<Vec<u8>, String>) {
+        self.attended();
+        match page {
+            Ok(page) => self.desk.keep_photo(page),
+            Err(e) => self.desk.got(Err(e)),
+        }
+    }
+
+    /// The result as text, and as the file to save.
+    pub fn document_text(&self) -> String {
+        self.desk.outcome().map(|o| o.text.clone()).unwrap_or_default()
+    }
+
+    pub fn document_file(&self) -> Option<Arc<Vec<u8>>> {
+        Some(self.desk.outcome()?.file.as_ref()?.2.clone())
+    }
+
+    /// The document card's own work, on every poll.
+    fn documents(&mut self) {
+        self.desk.poll();
+        match self.desk.take_opening() {
+            Some(Source::Camera) => self.document("camera", ""),
+            Some(Source::Upload) => self.document("upload", ""),
+            _ => {}
+        }
+        if self.desk.take_go() {
+            self.work_on_document();
+        }
+        let card = self.desk.card();
+        let now = card.to_string();
+        if now != self.card {
+            self.card = now;
+            self.out.push(json!({"card": card}));
+        }
     }
 
     fn start_chess(&mut self) {
@@ -555,6 +649,7 @@ impl App {
             close_up: self.view.close_up,
             chess: self.chess.as_ref().map(|g| g.result.map_or_else(|| g.turn().description, |r| format!("It is over: {r}."))),
             screen_asked: self.screen_asked,
+            document: self.desk.brief(),
         }
     }
 
@@ -711,6 +806,7 @@ impl App {
     }
 
     pub fn forget(&mut self) {
+        self.desk.forget();
         self.request(Prompt::Forget);
     }
 
@@ -754,6 +850,9 @@ impl App {
         v.close_up = reply.close_up.unwrap_or(v.close_up);
         self.move_to(reply.posture, reply.scene);
         self.screen_asked |= reply.screen && self.agent.is_none();
+        if let Some(ask) = reply.document {
+            self.desk.asked(ask);
+        }
         match reply.chess {
             Some(true) => self.start_chess(),
             Some(false) => self.chess = None,
@@ -825,6 +924,7 @@ impl App {
             }
         }
         self.events();
+        self.documents();
         self.alarms();
 
         let quiet = !self.busy && self.voice.is_none();
@@ -857,12 +957,14 @@ impl App {
         if idle && !self.announce.is_empty() {
             let labels = std::mem::take(&mut self.announce).join(", ");
             self.request(Prompt::Initiate(format!("the alarm '{labels}' just went off; tell the user now")));
-        } else if idle && !self.bored && self.chess.is_none() && self.last_user.elapsed().as_secs_f32() > BORED_SECONDS {
+        } else if let Some(result) = if idle { self.desk.tell() } else { None } {
+            self.request(Prompt::Document(result));
+        } else if idle && !self.desk.engaged() && !self.bored && self.chess.is_none() && self.last_user.elapsed().as_secs_f32() > BORED_SECONDS {
             self.bored = true;
             self.move_to(Some("sit"), Some(Scene::Study));
             self.view.close_up = false;
             self.set_mood("sleepy");
-        } else if idle && self.initiate && self.chess.is_none() && self.unanswered < MAX_UNANSWERED && self.last_activity.elapsed().as_secs_f32() > IDLE_SECONDS {
+        } else if idle && !self.desk.engaged() && self.initiate && self.chess.is_none() && self.unanswered < MAX_UNANSWERED && self.last_activity.elapsed().as_secs_f32() > IDLE_SECONDS {
             self.unanswered += 1;
             self.request(Prompt::Initiate(
                 "the user has been quiet for a while; gently start a new topic, or say what you are doing. Do not ask about anything they never mentioned".into(),

@@ -38,6 +38,7 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/screen" />
         </service>
         <service android:name=".Listening" android:exported="false" android:foregroundServiceType="microphone" />
+        <provider android:name=".Photos" android:authorities="app.vrtalk.photos" android:exported="false" android:grantUriPermissions="true" />
         <receiver android:name=".Alarms" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

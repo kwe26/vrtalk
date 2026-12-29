@@ -5,6 +5,8 @@ use reqwest::blocking::{Client, RequestBuilder, multipart};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// A large document may take a while to go through.
+const SENDING: Duration = Duration::from_secs(600);
 const BASE: &str = "https://api.sarvam.ai";
 pub const CHAT_MODEL: &str = "sarvam-105b";
 /// Reads screenshots; the cheapest DeepSeek on Sarvam that takes images.
@@ -84,6 +86,23 @@ impl Language {
             Language::Punjabi => "ਪੰਜਾਬੀ",
             Language::Tamil => "தமிழ்",
             Language::Telugu => "తెలుగు",
+        }
+    }
+
+    /// Its name in English.
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::Hindi => "Hindi",
+            Language::Bengali => "Bengali",
+            Language::Gujarati => "Gujarati",
+            Language::Kannada => "Kannada",
+            Language::Malayalam => "Malayalam",
+            Language::Marathi => "Marathi",
+            Language::Odia => "Odia",
+            Language::Punjabi => "Punjabi",
+            Language::Tamil => "Tamil",
+            Language::Telugu => "Telugu",
         }
     }
 
@@ -204,25 +223,62 @@ impl Sarvam {
     }
 
     fn send(&self, what: &str, request: RequestBuilder) -> Result<Value, ApiError> {
-        let response = request
-            .header("api-subscription-key", &self.key)
-            .send()
-            .map_err(|e| ApiError::new(format!("{what}: network error: {e}")))?;
+        let body = Self::fetch(what, request.header("api-subscription-key", &self.key))?;
+        if body.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&body).map_err(|_| ApiError::new(format!("{what}: the answer could not be read")))
+    }
+
+    fn fetch(what: &str, request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
+        // Links to files carry a signature, which has no place in a message.
+        let response = request.send().map_err(|e| ApiError::new(format!("{what}: network error: {}", e.without_url())))?;
         let status = response.status();
-        let body = response.text().map_err(|e| ApiError::new(format!("{what}: {e}")))?;
-        let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let body = response.bytes().map_err(|e| ApiError::new(format!("{what}: {}", e.without_url())))?;
         if !status.is_success() {
+            let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let detail = value["error"]["message"]
                 .as_str()
                 .or_else(|| value["message"].as_str())
+                .or_else(|| value["detail"].as_str())
                 .map(str::to_string)
-                .unwrap_or_else(|| body.chars().take(200).collect());
+                .unwrap_or_else(|| String::from_utf8_lossy(&body).chars().take(200).collect());
             return Err(ApiError {
                 message: format!("{what} failed ({status}): {detail}"),
                 auth: matches!(status.as_u16(), 401 | 403),
             });
         }
-        Ok(value)
+        Ok(body.into())
+    }
+
+    /// Starts one of the document tools: parse, extract, split or classify.
+    pub fn document_job(&self, tool: &str, (name, kind): (&'static str, &'static str), bytes: Vec<u8>, fields: &[(&'static str, String)]) -> Result<Value, ApiError> {
+        let file = multipart::Part::bytes(bytes).file_name(name).mime_str(kind).map_err(|e| ApiError::new(e.to_string()))?;
+        let form = fields.iter().fold(multipart::Form::new(), |form, (key, value)| form.text(*key, value.clone())).part("file", file);
+        self.send("Document", self.http.post(format!("{}/doc-ai/v1/job/{tool}", self.base)).timeout(SENDING).multipart(form))
+    }
+
+    pub fn document_get(&self, path: &str) -> Result<Value, ApiError> {
+        // Results come compressed unless this says not to.
+        self.send("Document", self.http.get(format!("{}{path}", self.base)).header("Accept-Encoding", "identity"))
+    }
+
+    pub fn document_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        Self::fetch("Document", self.http.get(format!("{}{path}", self.base)).timeout(SENDING).header("Accept-Encoding", "identity").header("api-subscription-key", &self.key))
+    }
+
+    pub fn document_post(&self, path: &str, body: Option<Value>) -> Result<Value, ApiError> {
+        let request = self.http.post(format!("{}{path}", self.base));
+        self.send("Document", if let Some(body) = body { request.json(&body) } else { request.body("") })
+    }
+
+    /// To and from the storage links the translation service gives. The key is not sent there.
+    pub fn upload(&self, url: &str, kind: &str, bytes: Vec<u8>) -> Result<(), ApiError> {
+        Self::fetch("Sending the document", self.http.put(url).timeout(SENDING).header("Content-Type", kind).body(bytes)).map(|_| ())
+    }
+
+    pub fn download(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        Self::fetch("Fetching the document", self.http.get(url).timeout(SENDING))
     }
 
     /// Returns the assistant message object (which may contain tool calls).

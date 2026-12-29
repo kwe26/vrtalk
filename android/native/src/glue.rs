@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use eframe::glow;
 use jni::JNIEnv;
 use jni::objects::{JClass, JShortArray, JString};
-use jni::sys::{jboolean, jfloat, jint, jshortArray, jstring};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jshortArray, jstring};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -252,6 +252,38 @@ pub extern "system" fn Java_app_vrtalk_Native_screenAllow(_: JNIEnv, _: JClass, 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_vrtalk_Native_screenStop(_: JNIEnv, _: JClass) {
     safely((), || app().iter_mut().for_each(App::leave_screen));
+}
+
+/// A file Java has put aside for this: a document the user chose, or a photographed page. It is deleted
+/// afterwards. Call it on a thread of its own, as a large picture takes a moment.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_vrtalk_Native_document(mut env: JNIEnv, _: JClass, path: JString, name: JString, photo: jboolean) {
+    let (path, name) = (text(&mut env, &path), text(&mut env, &name));
+    let failed = || "That document could not be read.".to_string();
+    let bytes = std::fs::read(&path).map_err(|e| format!("That document could not be opened: {e}"));
+    let _ = std::fs::remove_file(&path);
+    // Her picture goes on while this works; only the result needs the app.
+    if photo != 0 {
+        let page = safely(Err(failed()), || bytes.and_then(|b| crate::documents::page_picture(&b)));
+        safely((), || app().iter_mut().for_each(|a| a.got_photo(page.clone())));
+    } else {
+        let file = safely(Err(failed()), || bytes.and_then(|b| crate::documents::File::open(&name, b)));
+        safely((), || app().iter_mut().for_each(|a| a.got_document(file.clone())));
+    }
+}
+
+/// The whole text of the result, for copying.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_vrtalk_Native_documentText(env: JNIEnv, _: JClass) -> jstring {
+    let all = safely(String::new(), || app().as_ref().map(App::document_text).unwrap_or_default());
+    answer(&env, &all)
+}
+
+/// The result as the file to save, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_vrtalk_Native_documentFile(env: JNIEnv, _: JClass) -> jbyteArray {
+    let file = safely(None, || app().as_ref().and_then(App::document_file));
+    file.and_then(|f| env.byte_array_from_slice(&f).ok()).map_or(std::ptr::null_mut(), |a| a.into_raw())
 }
 
 /// Returns what went wrong, or an empty text.

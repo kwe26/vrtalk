@@ -21,6 +21,10 @@ final class Native {
     static native void say(String words);
     static native void hear(short[] sound);
     static native void forget();
+    /** A file put aside for this, which is then deleted. Slow, so never on the main thread. */
+    static native void document(String path, String name, boolean photo);
+    static native String documentText();
+    static native byte[] documentFile();
     /** head: the sample her voice has reached, or -1 when nothing plays. */
     static native String poll(int head, boolean recording, boolean typing);
     static native short[] sound();

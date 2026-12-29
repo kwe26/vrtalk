@@ -27,6 +27,25 @@ A small desktop window with a VRM avatar you can talk to, using Sarvam's APIs.
 </tr>
 </table>
 
+## Documents
+
+Tell her "I have a PDF" and she asks what to do with it. Say it straight away ("extract the text", "translate
+this bill into Odia") and she only asks what is missing: **camera or upload**. Typing, speaking and the
+buttons on the card all work, on Windows and Android.
+
+| | |
+|---|---|
+| **Parse** | Turns a PDF or photo into clean text with tables. Saves as Markdown. |
+| **Extract** | Finds the details you name, or the main ones. Saves as JSON. |
+| **Split** | Separates one file into the documents inside it. Saves as a ZIP of PDFs. |
+| **Classify** | Tells what kind of document it is, from usual kinds or your own. |
+| **Translate** | Into any of her 11 languages, keeping the layout. Saves as PDF or Word. |
+
+- PDF, JPG, PNG, TIFF and Word (.docx), up to 95 MB and 500 pages. TIFF cannot be translated.
+- Photograph several pages one after another; they become one document.
+- When it is done you can ask her about it, or press *Do more with it*.
+- The document goes to Sarvam's document service, which charges your credits per page (translation by length). The free trial reads 20 pages an hour, PDFs and photos only.
+
 ## Screen help
 
 Just ask her to do or look at something on your computer ("open Notepad and write my list", "what

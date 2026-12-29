@@ -5,15 +5,19 @@ mod audio;
 mod avatar;
 mod bloom;
 mod brain;
+mod camera;
 mod chess;
 mod controls;
 mod desktop;
+mod documents;
+mod files;
 mod gesture;
 mod listen;
 mod net;
 mod news;
 mod outfit;
 mod panel;
+mod papers;
 mod render;
 mod room;
 mod sarvam;
@@ -39,7 +43,7 @@ pub const ON_COMPUTER: bool = true;
 pub const APP_NAME: &str = "VRTalk - Assistant from Ume";
 
 fn main() -> eframe::Result {
-    let mut options = app::Options { setup: None, wind: false, art: false, wide: false, hour: None, ask_screen: false, takeover: false, chess: None, close: false, dark: false, snapshot: None, outfit: None, zoom: None, gesture: None, panel: false, say: Vec::new(), posture: None, scene: None, yaw: 0.0, frames: 30 };
+    let mut options = app::Options { setup: None, document: None, wind: false, art: false, wide: false, hour: None, ask_screen: false, takeover: false, chess: None, close: false, dark: false, snapshot: None, outfit: None, zoom: None, gesture: None, panel: false, say: Vec::new(), posture: None, scene: None, yaw: 0.0, frames: 30 };
     // Command-line switches are for checking the rendering during development only.
     let mut args = std::env::args_os().skip(if cfg!(debug_assertions) { 1 } else { usize::MAX });
     while let Some(arg) = args.next() {
@@ -59,6 +63,7 @@ fn main() -> eframe::Result {
             Some("--panel") => options.panel = true,
             Some("--close") => options.close = true,
             Some("--takeover") => options.takeover = true,
+            Some("--document") => options.document = args.next().and_then(|a| a.into_string().ok()),
             Some("--ask-screen") => options.ask_screen = true,
             Some("--chess") => options.chess = args.next().and_then(|a| a.into_string().ok()),
             Some("--hour") => options.hour = args.next().and_then(|a| a.to_str()?.parse().ok()),

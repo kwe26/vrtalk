@@ -10,6 +10,8 @@ mod bloom;
 mod brain;
 #[path = "../../../src/chess.rs"]
 mod chess;
+#[path = "../../../src/documents.rs"]
+mod documents;
 #[path = "../../../src/gesture.rs"]
 mod gesture;
 #[path = "../../../src/news.rs"]

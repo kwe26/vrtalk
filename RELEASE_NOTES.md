@@ -1,4 +1,14 @@
-# VRTalk 0.1.3 - Ume speaks 11 languages
+# VRTalk 0.1.3 - Documents and 11 languages
+
+**Give Ume a document, on Windows and Android.** Take a photo or upload a PDF, picture or Word file, and she can:
+
+- **Parse** it into clean text, **Extract** the details you name, **Split** one file into its documents,
+  **Classify** what it is, or **Translate** it with its layout kept.
+- **She asks only what you have not said.** "I have a PDF" gets the five choices; "extract the text" goes
+  straight to camera or upload.
+- Then ask her about it, copy the result or save it.
+
+Documents go to Sarvam and use your credits per page. The free trial reads 20 pages an hour.
 
 **Eight new languages, on Windows and Android:** Bengali, Gujarati, Kannada, Malayalam, Marathi, Punjabi,
 Tamil and Telugu join English, Hindi and Odia.

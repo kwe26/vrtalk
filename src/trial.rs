@@ -10,6 +10,8 @@ use std::sync::Mutex;
 
 /// Messages allowed in any 60 minutes.
 pub const PER_HOUR: usize = 100;
+/// Pages of documents allowed in any 60 minutes.
+pub const PAGES_PER_HOUR: usize = 20;
 const HOUR: i64 = 3600;
 
 // `SEALED`: the encrypted key and the two halves of what opens it, or None in ordinary builds.
@@ -73,6 +75,25 @@ pub fn count() -> Result<(), String> {
     count_in(&file, chrono::Local::now().timestamp())
 }
 
+/// Counts the pages of a document, all or none. Pages have a record of their own.
+pub fn count_pages(pages: usize) -> Result<(), String> {
+    let _one_at_a_time = COUNTING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = folder().ok_or("The trial could not be counted.")?.join("trial-pages.json");
+    count_pages_in(&file, chrono::Local::now().timestamp(), pages)
+}
+
+fn count_pages_in(file: &Path, now: i64, pages: usize) -> Result<(), String> {
+    let mut read = recent(file, now);
+    if read.len() + pages > PAGES_PER_HOUR {
+        return Err(format!(
+            "The free trial reads {PAGES_PER_HOUR} pages an hour, and {} are left. This document has {pages}. For more, add your own Sarvam key in settings.",
+            PAGES_PER_HOUR.saturating_sub(read.len())
+        ));
+    }
+    read.extend(std::iter::repeat_n(now, pages));
+    replace_file(file, &serde_json::to_vec(&read).unwrap_or_default()).map_err(|e| format!("The trial could not be counted: {e}"))
+}
+
 /// Messages left at this moment.
 pub fn left() -> usize {
     file().map_or(0, |f| PER_HOUR.saturating_sub(recent(&f, chrono::Local::now().timestamp()).len()))
@@ -107,6 +128,19 @@ mod tests {
         // Turning the clock back does not help; waiting does, one message at a time.
         assert!(count_in(&file, 10).is_err());
         assert!(count_in(&file, 1000 + HOUR).is_ok() && count_in(&file, 1000 + HOUR).is_err());
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn pages_have_their_own_limit() {
+        let file = std::env::temp_dir().join(format!("vrtalk-pages-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        count_pages_in(&file, 1000, 15).unwrap();
+        // All or none.
+        assert!(count_pages_in(&file, 1001, 6).unwrap_err().contains("5 are left"));
+        count_pages_in(&file, 1001, 5).unwrap();
+        assert!(count_pages_in(&file, 1002, 1).is_err());
+        assert!(count_pages_in(&file, 1000 + HOUR, 15).is_ok());
         std::fs::remove_file(&file).unwrap();
     }
 
